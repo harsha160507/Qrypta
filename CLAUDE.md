@@ -1,11 +1,168 @@
 # Qrypta
 
-Quantum-safe reusable KYC wallet for gig workers: one Next.js (App Router, TypeScript) app with the issuer, wallet, verifier and fraud-operator screens plus the backend API routes.
+Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, TypeScript) app holds the issuer, wallet, verifier and fraud-operator screens plus the backend API routes. Solo hackathon build (track: FinTech, Fraud & Financial Security).
 
-- Design: [docs/details.md](docs/details.md). Build plan: [docs/build-phases.md](docs/build-phases.md). Setup: [docs/setup.md](docs/setup.md).
-- Next.js 16 conventions: see [AGENTS.md](AGENTS.md) and `node_modules/next/dist/docs/`.
-- Stubs that throw "TODO" belong to later phases; implement them only in their phase.
-- Never commit `.env.local` or keys.
+- Full design: [docs/details.md](docs/details.md). Build plan: [docs/build-phases.md](docs/build-phases.md). Setup: [docs/setup.md](docs/setup.md).
+- Next.js 16 conventions: [AGENTS.md](AGENTS.md) (written by `next dev` itself; keep it) and `node_modules/next/dist/docs/`.
+- This file is the working brief: everything needed to build without rereading details.md. details.md wins if they disagree.
+
+## Progress
+
+| Phase | Status | Notes |
+|---|---|---|
+| 0 Setup and HTTPS | **Done in code** (2026-12-13) | User still has to: create Supabase project + run migration + fill `.env.local`; `winget install --id Cloudflare.cloudflared`; open the tunnel URL on the phone (that is the "done when") |
+| 1 Crypto core | Next | Needs no Supabase |
+| 2 Issuance | Todo | |
+| 3 Wallet | Todo | |
+| 4 Presentation and verification | Todo | Unlocks demo step 2 |
+| 5 Revocation and income slip | Todo | |
+| 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
+| 7 Upgrade without KYC | Todo | |
+| 8 Deploy and quantum-safe transport | Todo | |
+| 9 Demo polish and rehearsal | Todo | |
+
+Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
+
+### What phase 0 delivered
+- Skeleton: pages `/`, `/issuer`, `/wallet`, `/verify`, `/operator`; API route stubs returning 501; lib stubs that throw `"TODO"` (implement only in their phase).
+- Real code already: slip types (`src/lib/types/slip.ts`), canonical JSON, base64url helpers, FY + income bands (`src/lib/slips/income.ts`), fraud rule thresholds (`src/lib/fraud/rules.ts`), `GET /api/health` → `{ ok: true, phase: 0 }`.
+- Pinned deps: next ^16.5.1, react ^19.3.1, typescript ^7.0.2, tailwindcss ^4.3.5, vitest ^5.1.2, @noble/post-quantum ^0.8.0, @noble/curves ^2.5.0, @noble/hashes ^2.5.0, @supabase/supabase-js ^2.120.0, @simplewebauthn/browser ^14.2.0. Node ^22.12 || ^24 || >=26 (`engines`).
+- Supabase schema `supabase/migrations/001_init.sql` with RLS enabled on all 5 tables (no policies: browser key can do nothing; server uses the service-role key).
+- PWA manifest, unregistered `public/sw.js`, placeholder icons (`scripts/make-icons.mjs`).
+- Dev HTTPS: `npm run tunnel` (Cloudflare quick tunnel); `allowedDevOrigins: ["*.trycloudflare.com"]`.
+- Reviewed and tested by separate passes; one commit pushed to `main`.
+
+## Fixed decisions (do not relitigate)
+- One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
+- Crypto: `@noble/curves` Ed25519 + `@noble/post-quantum` ML-DSA-65 (FIPS 204). SHA-256 / HMAC from `@noble/hashes`.
+- Selective disclosure: hand-written salted-hash, SD-JWT style (~100 lines). No SD-JWT library.
+- Revocation: bitstring status list, downloaded whole by verifiers (issuer never learns who checks what).
+- Storage: Supabase (Postgres) via plain `@supabase/supabase-js`. Wallet data stays on the phone in IndexedDB (`idb-keyval`), encrypted.
+- Transport: dev = Cloudflare tunnel; demo = Caddy (Go 1.24+ build negotiates hybrid X25519MLKEM768 by default).
+- Fraud: explainable rules in one TypeScript file; optional logistic regression later, same route.
+
+## Actors
+- **Issuer** = the worker's bank. Does KYC once (may pull DigiLocker), issues slips, is the **only** issuer of income slips, revokes, re-seals old slips.
+- **Holder** = worker's wallet PWA at `/wallet`.
+- **Verifier** = gig platform or lender at `/verify`.
+- **Fraud-log operator** = neutral body run by verifiers (Supabase plays it in the demo; README must say so). Never the issuer.
+
+## Slip format
+One fact type per slip. Types: `IdentityVerified` (masked Aadhaar, last 4 only), `AgeOver18`, `IncomeRecordFY`, `BankAccountVerified`, `CityPin`, `DrivingLicenceValid`, `BackgroundCheckPassed`.
+
+Signed body (canonical JSON, sorted keys, see `src/lib/crypto/canonical.ts`):
+```
+iss, sub: { ed25519, mldsa65 }   // holder public keys (mldsa65 absent only on legacy slips)
+iat, exp, type
+status: { list, index }
+_sd: [ base64url(SHA-256(disclosure)) ... ]
+alg: "Ed25519+ML-DSA-65"          // legacy: "Ed25519"
+```
+- Disclosure = base64url(JSON `[salt, name, value]`), random 16-byte salt. Only hashes go in the body.
+- **Double seal:** `sig_classic = Ed25519.sign(body)`, `sig_pq = ML-DSA-65.sign(body)`. Valid only if **both** verify. Dropping or corrupting either must fail.
+- Issuer secret keys live only on the server (`src/lib/issuer/keys.ts`, `import "server-only"`). Verifiers fetch and cache issuer public keys from `GET /api/issuer/keys`; never embed them.
+
+### Income slip (`IncomeRecordFY`)
+- Financial year 1 Apr–31 Mar (same as AIS). `fy: "2026-27"`, `coversThrough: "YYYY-MM"` = last completed month, `account: "XXXX4821"` masked.
+- Disclosures per month: `month_YYYY-MM_band` and `month_YYYY-MM_amount` as **separate** disclosures, plus `fyToDate_band`, `monthsWithIncome`.
+- Bands: ₹5k wide up to 25k (`0k-5k` … `20k-25k`), then `25k-35k`, `35k-50k`, `50k+` (`incomeBand()` already implemented).
+- Counts as income: platform payouts, salary/contract, client payments. Excluded: self-transfers, loan disbursals, refunds/reversals, cash deposits.
+- Wallet shares bands by default; exact amounts only after a second holder approval.
+- Monthly refresh: re-issue with the new month, new status index, revoke previous, `exp` = end of next month. 1 April: new empty FY slip; previous year issued once more with all 12 months and stays valid.
+- One income slip per bank; verifier can add them.
+
+## Holder keys and wallet protection
+- Holder key is hybrid too: Ed25519 + ML-DSA-65. Holder proof valid only if both verify.
+- Ed25519: WebCrypto **non-extractable** key. ML-DSA-65: noble, stored **encrypted** in IndexedDB.
+- Unlock: WebAuthn passkey with **PRF extension** → HKDF → AES-GCM key that decrypts slips and the ML-DSA key. Fallback: PIN → PBKDF2. PRF support varies; the PIN path is mandatory.
+- Lost phone: bank login (no new KYC) → revoke all slips bound to old holder keys → re-issue to new wallet.
+- Passkeys, camera and service worker need https: test on the phone via the tunnel URL.
+
+## Presentation (`/verify` ↔ `/wallet`)
+1. Verifier `POST /api/sessions` → session `{required claims, nonce, verifierId}`; shows QR with only `https://<host>/v/{sessionId}`.
+2. Wallet scans, `GET /v/{sessionId}`, picks matching disclosures, builds presentation: body + both issuer sigs + chosen disclosures + holder proof signing `nonce + verifierId` with both holder keys.
+3. Wallet `POST /v/{sessionId}`. Same-phone flow: deep link with the same URL (low priority).
+- The slip never goes in the QR: ML-DSA-65 sig 3,309 B, pk 1,952 B; fixed overhead ≈ 8.7 KB; presentation ≈ 12–15 KB base64url vs ~2,953 B max QR. Animated multi-part QR = optional offline fallback only.
+
+## Verification order (`src/lib/presentation/verify.ts`)
+1. Both issuer seals (cached issuer keys). Reject if either fails → `failed_seal`.
+2. Hash each disclosure, must be in `_sd` → `bad_disclosure`.
+3. `exp` → `expired`; nonce + verifierId; both holder-binding sigs against `sub` → `bad_holder_proof`.
+4. Status list bit at `status.index` → `revoked`.
+5. Post fraud event (below). Result types in `VerifyResult`.
+
+## Revocation
+Issuer flips the bit, republishes `GET /api/status-list/[listId]` (gzip via `CompressionStream`, base64url, cache headers). Superseded income slips and upgraded slips are revoked the same way.
+
+## Fraud layer (the most original part: never cut)
+Event: `{slipFingerprint, verifierId, verifierCategory, result, geoHint, geoSource, viaVpn, timestamp}`.
+- `slipFingerprint = HMAC-SHA-256(slipId, FRAUD_FINGERPRINT_KEY)`; key held by verifiers only, never the issuer.
+- Stores no name, Aadhaar digits, claim values or images. Delete rows after ~30 days.
+- `verifierCategory`: lending, delivery, ride_hailing, home_services, insurance, other. `geoSource` strongest first: verifier_site, device_gps, ip.
+
+| Rule | Logic | Score |
+|---|---|---|
+| Loan stacking | same fingerprint at ≥5 distinct `lending` verifiers in 60 min (≥15 = critical) | +40 / +80 |
+| Revoked replay | status bit set | +100 (block) |
+| Impossible travel | two cities >300 km apart within 30 min | +10 (ip) / +30 (gps or site) |
+| Network masking | VPN/proxy/datacentre IP | +15 |
+| Fresh-slip burst | ≥3 verifiers within 10 min of issuance | +20 |
+| Failed-seal probing | repeated failed verifications for one fingerprint | +30 |
+
+Alert when score ≥ 70 (`ALERT_THRESHOLD`): red on verifier screen and `/operator`. Location is deliberately a weak signal; stacking, replay and probing need no location. Demo hook: `scripts/demo-stacking.ts` (one slip at 15 mock lenders in a minute).
+
+## Upgrade without KYC (`/api/reissue`)
+1. Wallet makes new hybrid holder keys.
+2. `GET /api/reissue/challenge` → `{nonce, expiresAt}` (single use, minutes; table `reissue_nonces`).
+3. Body `{ oldSlip (body + old issuer sig), newHolderKeys: {ed25519, mldsa65}, nonce, issuerId, timestamp }`.
+4. `sig_old` = old holder key over hash(body) (both old sigs if old key was hybrid); `sig_new_ed`, `sig_new_pq` = new keys over the same body.
+5. Issuer checks in order: own old seal; not revoked / not already upgraded; nonce fresh and unused; `sig_old`; both new sigs.
+6. Re-sign same claims with double seal, `sub = newHolderKeys`, new status index, revoke old, set `superseded_by`, notify worker (mock toast/SMS).
+- After `REISSUE_CLASSICAL_CUTOFF` refuse classical-only requests (bank login path instead). One upgrade per slip.
+- Demo must show: swapped-in different new keys → rejected.
+
+## Code map
+```
+src/app/{issuer,wallet,verify,operator}/page.tsx   screens
+src/app/api/issue | revoke | status-list/[listId] | issuer/keys
+src/app/api/reissue | reissue/challenge | income/refresh
+src/app/api/sessions | fraud/events | fraud/alerts | health
+src/app/v/[sessionId]/route.ts                      wallet ↔ verifier session (GET request, POST presentation)
+src/lib/types/slip.ts        shared types (single source of truth)
+src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal)
+src/lib/sd/disclosure.ts     salted-hash disclosures
+src/lib/status-list/         bitstring revocation
+src/lib/slips/               issue.ts, income.ts
+src/lib/presentation/        build.ts (wallet), verify.ts (verifier)
+src/lib/wallet/              storage.ts, keys.ts, passkey.ts (client only)
+src/lib/fraud/               fingerprint.ts, rules.ts
+src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
+src/lib/issuer/keys.ts       issuer secret keys, server-only
+src/components/              RequestQr, QrScanner, SlipCard, DisclosurePicker, VerifyResult, IncomeChart, AlertList
+supabase/migrations/         schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts)
+scripts/                     generate-issuer-keys.ts, demo-stacking.ts, make-icons.mjs
+tests/                       Vitest
+```
+
+## Data rules
+- Never store raw Aadhaar, document images, names or claim values server-side. Only slip ids, hashes, status, pseudonymous log rows.
+- Never commit `.env*` (except `.env.example`), `/keys/`, `*.pem`.
+- Service-role / secret key never in a `NEXT_PUBLIC_` variable or client code.
+
+## Gotchas (learned in phase 0)
+- noble packages are ESM-only; import subpaths with `.js`: `@noble/post-quantum/ml-dsa.js`, `@noble/curves/ed25519.js`, `@noble/hashes/sha2.js`, `@noble/hashes/hmac.js`.
+- Vitest aliases `server-only` to its no-op module (`vitest.config.mts`), so server modules are testable.
+- Next 16 has no `next lint` and `next build` does not lint; there is no lint script.
+- npm 11 warns that esbuild's postinstall is not in allowScripts: harmless (`tsx` works).
+- `public/sw.js` is not registered yet. When phase 3 registers it: network-first for navigations, never cache `/api/` or `/v/` (stale status lists would break revocation), version the cache, do not register in dev.
+- Windows: stopping `npx next start` does not kill the node child; stop servers by PID tree (`taskkill /PID <pid> /T /F`).
+- Gitignore rules for root folders need a leading slash (`/keys/`); `keys/` once hid `src/app/api/issuer/keys/`.
+- `qrypta.localhost` in the Caddyfile is not reachable from a phone; fix in phase 8.
+
+## Phase workflow
+Each phase: a builder pass implements it, a tester pass runs everything independently, a reviewer pass checks it against the phase's "Done when" in docs/build-phases.md. Fix review findings, rerun checks, then commit and push.
+
+Commits go directly to `main` on https://github.com/harsha160507/Qrypta, authored as `harsha160507`. No AI/tool attribution, no `Co-Authored-By` trailers, no generated-by lines in commits, PRs, code or docs.
 
 ## Commands
 
@@ -13,6 +170,8 @@ Quantum-safe reusable KYC wallet for gig workers: one Next.js (App Router, TypeS
 - `npm run tunnel`: Cloudflare quick tunnel (https) to the dev server, for phone testing
 - `npm test`: Vitest
 - `npm run build` / `npm start`: production build and server
+- `npm run keys:issuer`: generate issuer keys (phase 1)
+- `npm run demo:stacking`: loan-stacking demo (phase 6)
 - `node scripts/make-icons.mjs`: regenerate placeholder PWA icons
 
 ## Checks
