@@ -10,9 +10,9 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 
 | Phase | Status | Notes |
 |---|---|---|
-| 0 Setup and HTTPS | **Done in code** (2026-12-13) | User still has to: create Supabase project + run migration + fill `.env.local`; `winget install --id Cloudflare.cloudflared`; open the tunnel URL on the phone (that is the "done when") |
-| 1 Crypto core | Next | Needs no Supabase |
-| 2 Issuance | Todo | |
+| 0 Setup and HTTPS | **Done** (2026-12-13) | Supabase tables live with RLS, `.env.local` filled, tunnel verified on phone and laptop |
+| 1 Crypto core | **Done** (2026-12-13) | 33 tests; see below |
+| 2 Issuance | Next | Run `npm run -s keys:issuer`, paste into `.env.local` |
 | 3 Wallet | Todo | |
 | 4 Presentation and verification | Todo | Unlocks demo step 2 |
 | 5 Revocation and income slip | Todo | |
@@ -31,6 +31,12 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - PWA manifest, unregistered `public/sw.js`, placeholder icons (`scripts/make-icons.mjs`).
 - Dev HTTPS: `npm run tunnel` (Cloudflare quick tunnel); `allowedDevOrigins: ["*.trycloudflare.com"]`.
 - Reviewed and tested by separate passes; one commit pushed to `main`.
+
+### What phase 1 delivered
+- `crypto/hybrid.ts`: `generateHybridKeys`, `hybridKeysFromSeeds`, `hybridSign` → `Seal {ed25519, mldsa65}` (base64url), `hybridVerify(msg, seal, pk)`: true only if both pass, never throws, rejects legacy keys/seals. Ed25519 verified strict (`zip215: false`).
+- `sd/disclosure.ts`: `makeDisclosure` (rejects non-JSON values), `decodeDisclosure`, `hashDisclosure`, `verifyDisclosure(encoded, _sd)` → disclosure or null.
+- `status-list/bitstring.ts`: 131072-bit default, MSB-first per byte (W3C); `compress`/`decompress` are **async**; out-of-range index throws `RangeError` (phase 4 must treat a throw as failure); 8 MiB decompression cap.
+- `scripts/generate-issuer-keys.ts`: prints `ISSUER_ED25519_SK`, `ISSUER_MLDSA65_SK` (both 32-byte **seeds**) and `FRAUD_FINGERPRINT_KEY` to stdout; public keys to stderr. Phase 2 `issuer/keys.ts` must derive pairs with `hybridKeysFromSeeds`.
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -157,6 +163,9 @@ tests/                       Vitest
 - `public/sw.js` is not registered yet. When phase 3 registers it: network-first for navigations, never cache `/api/` or `/v/` (stale status lists would break revocation), version the cache, do not register in dev.
 - Windows: stopping `npx next start` does not kill the node child; stop servers by PID tree (`taskkill /PID <pid> /T /F`).
 - Gitignore rules for root folders need a leading slash (`/keys/`); `keys/` once hid `src/app/api/issuer/keys/`.
+- noble `verify` throws on wrong-length input; always go through `hybridVerify`. `ml_dsa65.sign(msg, sk)` is message-first and hedged (non-deterministic sigs).
+- Holder Ed25519 is a WebCrypto non-extractable key: phases 3/4 sign that half with WebCrypto, not `hybridSign`; its sigs still verify with noble.
+- Phase 7 needs a separate, explicitly named `classicalVerify` for legacy Ed25519-only slips (before `REISSUE_CLASSICAL_CUTOFF` only). Never loosen `hybridVerify`.
 - `qrypta.localhost` in the Caddyfile is not reachable from a phone; fix in phase 8.
 
 ## Phase workflow
