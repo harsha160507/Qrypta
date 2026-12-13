@@ -13,8 +13,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 0 Setup and HTTPS | **Done** (2026-12-13) | Supabase tables live with RLS, `.env.local` filled, tunnel verified on phone and laptop |
 | 1 Crypto core | **Done** (2026-12-13) | 33 tests; see below |
 | 2 Issuance | **Done** (2026-12-13) | 121 tests; see below |
-| 3 Wallet | **Done** (2026-12-13) | 200 tests; still to check on the demo phone: passkey/PRF, installed PWA, IndexedDB in DevTools |
-| 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; still to check on the demo phone: camera scan over the tunnel, laptop QR → phone share → green |
+| 3 Wallet | **Done** (2026-12-13) | 200 tests; phone-checked on Android Chrome: passkey/PRF unlock, installed PWA, PIN, auto-lock |
+| 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; phone-checked: camera scan over the tunnel, laptop QR → phone share → green with only 2 facts, replay refused |
 | 5 Revocation and income slip | Next | |
 | 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
 | 7 Upgrade without KYC | Todo | |
@@ -209,6 +209,7 @@ tests/                       Vitest
 - Bank session tokens are stateless: logout clears the cookie only; a copied token stays valid until `exp` (15 min).
 - `qrypta.localhost` in the Caddyfile is not reachable from a phone; fix in phase 8.
 - Open `/verify` on the **same tunnel host** as the phone's wallet: a QR built on `localhost` is unreachable from the phone (the page warns). A camera app opening the QR in a browser without the wallet (e.g. iOS Safari vs the installed PWA) only shows a hint: scan from inside the wallet.
+- Chrome Safe Browsing flags `*.trycloudflare.com` wallet pages as "Dangerous site" (likely the bank login form with a prefilled password). A flagged page cannot use WebAuthn (error says "TLS certificate errors") or install as a PWA. Testing workaround: Safe Browsing → No protection, then back to Standard. Demo fix: one-tap demo bank login (no password field) and a stable host in phase 8.
 - `http/client-key.ts` trusts `X-Forwarded-For` when `cf-connecting-ip` is absent (spoofable rate limits off Cloudflare); phase 8: trust it only behind a known proxy.
 - Presentation sessions live in server memory: restarting `next dev`/`next start` drops open QRs (the /verify page then shows "expired"; create a new one). Hot reload keeps them (`globalThis`).
 - Phase 5: pass `isRevoked` to `handlePresent` in `src/app/v/[sessionId]/route.ts` (status-list download + bit check, wrapped in a timeout such as `AbortSignal.timeout(5000)` or the session hangs in `verifying`); a throw already fails closed. Phase 6: post the fraud event from `handlePresent` using `verifyPresentation`'s `slipIds`; `VerificationEvent.result` in fraud/rules.ts still lacks `bad_holder_proof` / `bad_disclosure`.
