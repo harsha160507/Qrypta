@@ -44,6 +44,7 @@ export default function SlipCard({
   slip,
   issuer,
   holder,
+  legacyHolder,
   revoked,
   superseded,
   onRemove,
@@ -51,6 +52,8 @@ export default function SlipCard({
   slip: Slip;
   issuer: IssuerInfo | null;
   holder?: Required<HolderKeys>;
+  /** The wallet's old classical key (phase 7): legacy slips are checked against it. */
+  legacyHolder?: string;
   /** From the issuer's status list: true = revoked, false = not, null/undefined = unknown. */
   revoked?: boolean | null;
   /** A newer slip of the same type is held (e.g. last month's income slip). */
@@ -60,11 +63,11 @@ export default function SlipCard({
   const check = useMemo(() => {
     if (!issuer) return null;
     try {
-      return checkSlip(slip, issuer, { holder });
+      return checkSlip(slip, issuer, { holder, legacyHolder });
     } catch {
       return null;
     }
-  }, [slip, issuer, holder]);
+  }, [slip, issuer, holder, legacyHolder]);
 
   const claims = useMemo(() => {
     try {
@@ -74,11 +77,25 @@ export default function SlipCard({
     }
   }, [slip]);
 
-  const base = !issuer ? "checking" : !check ? "invalid" : check.ok ? "valid" : check.expired && check.sealsOk ? "expired" : "invalid";
-  const status = base === "valid" && revoked ? "revoked" : base === "valid" && superseded ? "superseded" : base;
+  const legacy = check?.legacy;
+  const sealOk = legacy ? legacy.sealOk : check?.sealsOk;
+  const base = !issuer
+    ? "checking"
+    : !check
+      ? "invalid"
+      : check.ok
+        ? "valid"
+        : legacy?.ok
+          ? "classical only"
+          : check.expired && sealOk
+            ? "expired"
+            : "invalid";
+  const usable = base === "valid" || base === "classical only";
+  const status = usable && revoked ? "revoked" : base === "valid" && superseded ? "superseded" : base;
   const badge = {
     checking: "bg-neutral-100 text-neutral-600",
     valid: "bg-emerald-100 text-emerald-800",
+    "classical only": "bg-amber-100 text-amber-800",
     expired: "bg-amber-100 text-amber-800",
     superseded: "bg-amber-100 text-amber-800",
     revoked: "bg-red-100 text-red-800",
@@ -111,11 +128,24 @@ export default function SlipCard({
       <div className="mt-3 flex flex-wrap gap-1.5">
         {check ? (
           <>
-            <Mark ok={check.seals.ed25519} label="Ed25519 seal" />
-            <Mark ok={check.seals.mldsa65} label="ML-DSA-65 seal" />
+            {legacy ? (
+              <>
+                <Mark ok={legacy.sealOk} label="Ed25519 seal" />
+                <span className="inline-flex items-center gap-1 rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-medium text-neutral-600">
+                  no ML-DSA-65 seal (1 of 2)
+                </span>
+              </>
+            ) : (
+              <>
+                <Mark ok={check.seals.ed25519} label="Ed25519 seal" />
+                <Mark ok={check.seals.mldsa65} label="ML-DSA-65 seal" />
+              </>
+            )}
             {!check.issuerKnown && <Mark ok={false} label="unknown issuer" />}
             <Mark ok={check.disclosuresOk} label="facts match _sd" />
-            {check.boundToHolder !== undefined && <Mark ok={check.boundToHolder} label="bound to this wallet" />}
+            {legacy
+              ? legacy.boundToLegacyKey !== undefined && <Mark ok={legacy.boundToLegacyKey} label="bound to old classical key" />
+              : check.boundToHolder !== undefined && <Mark ok={check.boundToHolder} label="bound to this wallet" />}
           </>
         ) : (
           <span className="text-xs text-neutral-500">{issuer ? "Could not check this slip." : "Fetching issuer keys…"}</span>
@@ -138,7 +168,7 @@ export default function SlipCard({
           <dt className="text-neutral-500">Holder Ed25519</dt>
           <dd className="font-mono">{keyFingerprint(slip.body.sub.ed25519)}</dd>
           <dt className="text-neutral-500">Holder ML-DSA-65</dt>
-          <dd className="font-mono">{keyFingerprint(slip.body.sub.mldsa65)}</dd>
+          <dd className="font-mono">{slip.body.sub.mldsa65 ? keyFingerprint(slip.body.sub.mldsa65) : "none (classical-only key)"}</dd>
           <dt className="text-neutral-500">Slip id</dt>
           <dd className="break-all font-mono">{check?.id ?? "…"}</dd>
           <dt className="text-neutral-500">Status</dt>

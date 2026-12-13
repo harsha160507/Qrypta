@@ -3,9 +3,9 @@
 import { slipIdFromBody } from "@/lib/slips/id";
 import type { Slip } from "@/lib/types/slip";
 import { DecryptError, importDek, kekFromPin, kekFromPrf, open, openJson, PBKDF2_ITERATIONS, randomBytes, seal, sealJson } from "./crypto";
-import { generateHolderKeys, holderSigner, type HolderSecret, type HolderSigner } from "./keys";
+import { generateHolderKeys, generateLegacyKey, holderSigner, legacySigner, type HolderSecret, type HolderSigner, type LegacySigner } from "./keys";
 import type { PrfMaterial } from "./passkey";
-import { HOLDER_ED25519_KEY, HOLDER_SECRET_KEY, META_KEY, SLIP_PREFIX, type KV, type WalletMeta } from "./storage";
+import { HOLDER_ED25519_KEY, HOLDER_SECRET_KEY, LEGACY_ED25519_KEY, LEGACY_PUBLIC_KEY, META_KEY, SLIP_PREFIX, type KV, type WalletMeta } from "./storage";
 import { toB64u } from "@/lib/crypto/encoding";
 
 /** An unlocked wallet. Lives in memory only; drop it (and call lock) to lock. */
@@ -141,13 +141,19 @@ export async function listSlips(kv: KV, w: OpenWallet): Promise<Slip[]> {
  * job (slips/check.ts) before saving.
  */
 export async function saveSlips(kv: KV, w: OpenWallet, slips: Slip[]): Promise<number> {
-  const held = new Set((await listSlips(kv, w)).map((s) => s.id));
   const pk = w.holder.publicKeys;
-  let added = 0;
   for (const slip of slips) {
     if (slip.body.sub?.ed25519 !== pk.ed25519 || slip.body.sub?.mldsa65 !== pk.mldsa65) {
       throw new Error(`slip ${slip.body.type} is not bound to this wallet's keys`);
     }
+  }
+  return storeNew(kv, w, slips);
+}
+
+async function storeNew(kv: KV, w: OpenWallet, slips: Slip[]): Promise<number> {
+  const held = new Set((await listSlips(kv, w)).map((s) => s.id));
+  let added = 0;
+  for (const slip of slips) {
     const id = slipIdFromBody(slip.body);
     if (held.has(id)) continue;
     const k = `${SLIP_PREFIX}${toB64u(randomBytes(12))}`;
@@ -156,6 +162,34 @@ export async function saveSlips(kv: KV, w: OpenWallet, slips: Slip[]): Promise<n
     added++;
   }
   return added;
+}
+
+/**
+ * Phase 7 demo: the old classical wallet key that legacy slips are bound to. Returns null if
+ * the wallet has none and `create` is false. Its public key is stored encrypted.
+ */
+export async function legacyHolder(kv: KV, w: OpenWallet, opts: { create?: boolean } = {}): Promise<LegacySigner | null> {
+  const handle = await kv.get<CryptoKey>(LEGACY_ED25519_KEY);
+  const sealed = await kv.get(LEGACY_PUBLIC_KEY);
+  if (handle && sealed) {
+    const { ed25519 } = await openJson<{ ed25519: string }>(w.dek, sealed as never, LEGACY_PUBLIC_KEY);
+    return legacySigner(handle, ed25519);
+  }
+  if (!opts.create) return null;
+  const k = await generateLegacyKey();
+  await kv.set(LEGACY_ED25519_KEY, k.privateKey);
+  await kv.set(LEGACY_PUBLIC_KEY, await sealJson(w.dek, { ed25519: k.publicKey }, LEGACY_PUBLIC_KEY));
+  return legacySigner(k.privateKey, k.publicKey);
+}
+
+/** Store legacy (alg "Ed25519") slips bound to the wallet's legacy key. Same rules as saveSlips. */
+export async function saveLegacySlips(kv: KV, w: OpenWallet, legacy: LegacySigner, slips: Slip[]): Promise<number> {
+  for (const slip of slips) {
+    if (slip.body.alg !== "Ed25519" || slip.body.sub?.ed25519 !== legacy.publicKey || slip.body.sub.mldsa65 !== undefined) {
+      throw new Error(`slip ${slip.body.type} is not a legacy slip bound to this wallet's old key`);
+    }
+  }
+  return storeNew(kv, w, slips);
 }
 
 /** Delete the stored slip whose recomputed id is `id`. Returns true if one was removed. */

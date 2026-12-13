@@ -42,7 +42,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function checkKey(v: unknown, len: number, name: string): string | null {
+export function checkKey(v: unknown, len: number, name: string): string | null {
   if (typeof v !== "string" || !B64U.test(v)) return `${name} must be a base64url string`;
   if (v.length !== Math.ceil((len * 4) / 3)) return `${name} must be ${len} bytes`;
   let bytes: Uint8Array;
@@ -57,8 +57,8 @@ function checkKey(v: unknown, len: number, name: string): string | null {
   return null;
 }
 
-/** Reject Ed25519 keys that are not a canonical curve point or have small order. */
-function checkEd25519Point(v: string): string | null {
+/** Reject Ed25519 keys that are not a canonical curve point or have small order. Error text says "holder.ed25519". */
+export function checkEd25519Point(v: string): string | null {
   try {
     const p = ed25519.Point.fromBytes(fromB64u(v), false);
     if (p.isSmallOrder()) return "holder.ed25519 is a small-order point";

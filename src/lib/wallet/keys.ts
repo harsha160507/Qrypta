@@ -90,3 +90,35 @@ export async function holderSigner(edPrivate: CryptoKey, secret: HolderSecret): 
     },
   };
 }
+
+/**
+ * Phase 7 demo: the OLD wallet's classical holder key (Ed25519 only, WebCrypto, non-extractable).
+ * Legacy slips are bound to it; it only ever signs upgrade requests (reissue/message.ts).
+ */
+export interface LegacySigner {
+  publicKey: string; // base64url, 32 bytes
+  /** Ed25519 signature, base64url. */
+  sign(msg: Uint8Array): Promise<string>;
+}
+
+export async function generateLegacyKey(): Promise<{ privateKey: CryptoKey; publicKey: string }> {
+  let pair: CryptoKeyPair;
+  try {
+    pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
+  } catch {
+    throw new Ed25519UnsupportedError();
+  }
+  if (pair.privateKey.extractable) throw new Error("Ed25519 private key must be non-extractable");
+  return { privateKey: pair.privateKey, publicKey: toB64u(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey))) };
+}
+
+/** Signer over a stored legacy key; checks the handle matches the (authenticated) public key. */
+export async function legacySigner(edPrivate: CryptoKey, publicKey: string): Promise<LegacySigner> {
+  const probe = randomBytes(32);
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, edPrivate, probe));
+  if (!ed25519.verify(sig, probe, fromB64u(publicKey), { zip215: false })) throw new Error("stored legacy key does not match its public key");
+  return {
+    publicKey,
+    sign: async (msg) => toB64u(new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, edPrivate, buf(msg)))),
+  };
+}

@@ -2,6 +2,7 @@
 // Issuer keys are fetched from GET /api/issuer/keys, never embedded. Safe for client and server.
 import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
+import { classicalVerify } from "@/lib/crypto/classical";
 import { hybridVerifyDetailed } from "@/lib/crypto/hybrid";
 import { hashDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
 import { decompress, isRevoked } from "@/lib/status-list/bitstring";
@@ -26,10 +27,21 @@ export interface SlipCheck {
   /** `sub` equals the given holder keys (undefined if none given). */
   boundToHolder?: boolean;
   expired: boolean;
+  /** Can be presented: double seal, facts match, bound to the holder, not expired. */
   ok: boolean;
+  /**
+   * Legacy classical-only slip (alg "Ed25519", phase 7): `ok` is always false (verifiers need
+   * both seals). `legacy.sealOk` = the bank's single Ed25519 seal verifies; `legacy.ok` = that
+   * seal, facts, binding to `opts.legacyHolder` (required) and expiry all pass: it can be upgraded.
+   */
+  legacy?: { sealOk: boolean; boundToLegacyKey?: boolean; ok: boolean };
 }
 
-export function checkSlip(slip: Slip, issuer: IssuerInfo, opts: { holder?: Required<HolderKeys>; now?: Date } = {}): SlipCheck {
+export function checkSlip(
+  slip: Slip,
+  issuer: IssuerInfo,
+  opts: { holder?: Required<HolderKeys>; legacyHolder?: string; now?: Date } = {},
+): SlipCheck {
   const msg = utf8(canonicalize(slip.body));
   const detail = hybridVerifyDetailed(msg, slip.seal, issuer.keys);
   const issuerKnown = slip.body.iss === issuer.issuer;
@@ -46,6 +58,14 @@ export function checkSlip(slip: Slip, issuer: IssuerInfo, opts: { holder?: Requi
     ? slip.body.sub.ed25519 === opts.holder.ed25519 && slip.body.sub.mldsa65 === opts.holder.mldsa65
     : undefined;
   const expired = slip.body.exp * 1000 <= (opts.now ?? new Date()).getTime();
+  let legacy: SlipCheck["legacy"];
+  if (slip.body.alg === "Ed25519") {
+    // Display and upgrade eligibility only: classicalVerify never makes a slip presentable.
+    const sealOk = issuerKnown && slip.seal?.mldsa65 === undefined && classicalVerify(msg, slip.seal?.ed25519, issuer.keys.ed25519);
+    const boundToLegacyKey = opts.legacyHolder !== undefined ? slip.body.sub.ed25519 === opts.legacyHolder && slip.body.sub.mldsa65 === undefined : undefined;
+    // Upgradable only with the matching old key at hand: no legacy key given = not ok.
+    legacy = { sealOk, boundToLegacyKey, ok: sealOk && disclosuresOk && boundToLegacyKey === true && !expired };
+  }
   return {
     id: slipIdFromBody(slip.body),
     issuerKnown,
@@ -55,6 +75,7 @@ export function checkSlip(slip: Slip, issuer: IssuerInfo, opts: { holder?: Requi
     boundToHolder,
     expired,
     ok: sealsOk && disclosuresOk && boundToHolder !== false && !expired,
+    ...(legacy ? { legacy } : {}),
   };
 }
 

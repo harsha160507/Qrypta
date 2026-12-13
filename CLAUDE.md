@@ -17,8 +17,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; phone-checked: camera scan over the tunnel, laptop QR → phone share → green with only 2 facts, replay refused |
 | 5 Revocation and income slip | **Done** (2026-12-14) | 400 tests; migration 002 applied; phone-checked: bands-only share, approval tap for amounts, incomplete warning, refresh, superseded slip red, revoke red |
 | 6 Fraud layer | **Done** (2026-12-14) | 474 tests; migration 003 applied; stacking script → critical alert on `/operator` checked on Supabase; phone-checked: fraud note on share, revoked replay red on `/verify` and `/operator` |
-| 7 Upgrade without KYC | Next | |
-| 8 Deploy and quantum-safe transport | Todo | |
+| 7 Upgrade without KYC | **Done** (2026-12-14), phone check pending | 535 tests; no migration; live-checked on Supabase: legacy issue → swapped keys 403 → upgrade (2 seals) → second upgrade 409 → old bit set in `/api/status-list/1` |
+| 8 Deploy and quantum-safe transport | Next | |
 | 9 Demo polish and rehearsal | Todo | |
 
 Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
@@ -94,6 +94,16 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - UI: `/operator` polls every 3 s (`AlertList`: alert cards, log row, recent rows). `VerifyResult`: red fraud banner above the verdict on alert, small note otherwise, amber "unavailable".
 - `npm run demo:stacking [-- <url>]`: bank login → fresh IdentityVerified slip (Node holder keys) → 15 lender sessions → prints the newest alert raised during this run (live: critical, 100 = stacking 80 + burst 20, 1.3 s). `npm run fraud:cleanup [-- --days N]` (tsx `--env-file=.env.local`).
 - 435 tests (+35 in `tests/phase6.test.ts`).
+
+### What phase 7 delivered
+- `crypto/classical.ts`: `classicalVerify` / `classicalSign`, Ed25519 only, strict, for legacy slips and legacy holder keys on the upgrade path **only**. `hybridVerify` unchanged.
+- Legacy demo seed: `slips/legacy.ts` + `POST /api/issue/legacy` (bank session, `{holder:{ed25519}, types}` KYC types only, shares Ravi's `/api/issue` limit, refused after the cutoff). Slip `alg: "Ed25519"`, `sub: {ed25519}`, seal `{ed25519}`, `iat` backdated 300 days (TTL 365). Row `alg 'Ed25519'`, `holder_mldsa65 null` (`SlipRow` widened). Verifiers refuse it (`failed_seal`).
+- Protocol (`reissue/message.ts`): signed bytes `utf8(canonicalize({ctx:"qrypta-reissue/v1", oldSlipId (recomputed), newHolderKeys, nonce, issuerId, timestamp}))`. `sigOld` = old `sub` (Ed25519 alone if legacy, both halves if hybrid); `sigNew` = both new keys. Body `{request:{oldSlip:{body,seal}, newHolderKeys, nonce, issuerId, timestamp}, sigOld, sigNew}`, 32 KiB.
+- `POST /api/reissue` (`reissue/handler.ts`, no login, 30/10 min/address, 415 → 413 → 400 → 429): issuerId; classical (one-seal or Ed25519-only `sub`) needs the window open (403 `classical_cutoff`); own seal (`bad_seal`); new keys ≠ old; registry: unknown 404, superseded/revoked/expired 409; timestamp ±5 min (`stale`); nonce consumed (409 `bad_nonce`); `sigOld` (403 `bad_old_signature`); `sigNew` (403 `bad_new_signature`). Then re-seal the **same** type, `_sd` and `exp`, `sub` = new keys, new status index, `iat` = now; row keeps `worker_ref`, `covers_through` and the **old `issued_at`** (so `supersede_income` still orders it correctly); `revoke_slip(old, new)`; a lost race / revoke error withdraws the new slip. Response `{slip:{id,body,seal}, supersedes, notice}` + reason codes. Notice = mock SMS log line (`reissue/server.ts mockNotify`, worker id only).
+- `GET /api/reissue/challenge` → `{nonce (32 B), expiresAt (5 min)}`, 60/10 min/address, rows in `reissue_nonces`; consume = one conditional UPDATE … RETURNING; expired rows purged (> 1 h old, at most every 10 min). `memoryNonceStore()` for tests; `configureReissueBackend()`.
+- `REISSUE_CLASSICAL_CUTOFF` (`reissue/policy.ts`): `YYYY-MM-DD` = through that whole day UTC; full ISO must carry a zone; unset/invalid = closed (fail closed). Read once when the server's reissue globals are built.
+- Wallet: legacy key `holder:legacy-ed25519` (non-extractable) + sealed `holder:legacy`; `legacyHolder(kv, w, {create})`, `saveLegacySlips`. `reissue/build.ts` `signReissue` / `upgradeSlip` (checks the returned slip keeps type and `_sd` and is bound to the new keys; attaches the wallet's own disclosures). The new keys are the wallet's existing hybrid holder keys (§7.7 step 1 "if it does not already have one"). UI: "Demo: add last year's classical-only slips" (only when no legacy, AgeOver18 or DrivingLicenceValid slip is held), amber "Upgrade N slips" panel, "Demo: try it with swapped-in keys" (expects `bad_old_signature`). Partial failures refresh the list; an `already_upgraded` slip is skipped; if the bank upgraded but the phone could not keep the slip, the error says to use bank login. `checkSlip` returns `legacy {sealOk, boundToLegacyKey, ok}` (`ok` stays false for legacy); `SlipCard` shows "classical only", one seal, "no ML-DSA-65 seal (1 of 2)".
+- Tests: `tests/phase7.test.ts` (21) + `tests/phase7-adversarial.test.ts` (40).
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -188,12 +198,12 @@ Alert when score ≥ 70 (`ALERT_THRESHOLD`): red on verifier screen and `/operat
 ```
 src/app/{issuer,wallet,verify,operator}/page.tsx   screens
 src/app/api/issue | revoke | slips | status-list/[listId] | issuer/keys
-src/app/api/reissue | reissue/challenge | income/refresh
+src/app/api/reissue | reissue/challenge | income/refresh | issue/legacy (phase 7 demo seed)
 src/app/api/sessions | sessions/[sessionId] (verifier poll) | fraud/events | fraud/alerts | health
 src/app/api/bank/login | logout | session          mock bank login (session cookie for /api/issue)
 src/app/v/[sessionId]/route.ts                      wallet ↔ verifier session (GET request, POST presentation)
 src/lib/types/slip.ts        shared types (single source of truth)
-src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal)
+src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal), classical.ts (legacy upgrade path only)
 src/lib/sd/disclosure.ts     salted-hash disclosures
 src/lib/status-list/         bitstring.ts (list), publish.ts (publisher, checker with timeout, pgBitPosition)
 src/lib/slips/               issue.ts, income.ts, check.ts (client-side slip checks + fetchRevocation), registry.ts (+ memory store),
@@ -203,6 +213,8 @@ src/lib/presentation/        build.ts (wallet), verify.ts (verifier), message.ts
 src/lib/http/                read-body.ts, rate-limit.ts, client-key.ts, bank-route.ts (server-only)
 src/lib/wallet/              crypto.ts, storage.ts, keys.ts, passkey.ts, vault.ts (browser APIs; no server imports)
 src/lib/bank/                session.ts, session-server.ts (server-only), demo-login.ts
+src/lib/reissue/             message.ts (signed bytes), handler.ts (route logic), build.ts (wallet), nonces.ts (+ memory store), nonce-store.ts
+                             (Supabase, server-only), policy.ts (cutoff), server.ts (globals, mock SMS; server-only)
 src/lib/fraud/               rules.ts, geo.ts, fingerprint.ts, log.ts (store iface, memory, recordEvent), log-store.ts (Supabase, server-only),
                              retention.ts, recorder.ts (verifier side), handlers.ts (routes), server.ts (globals, key; server-only)
 src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
@@ -255,6 +267,11 @@ tests/                       Vitest
 - `LENDER_FY` is computed when `verifiers.ts` loads (server and browser each): across a month boundary on 1 April a stale /verify tab sends a list the server no longer accepts (400); reload the page.
 - Route tests that hit `/v/` set `ISSUER_ID` / `ISSUER_*_SK` in `beforeAll` (vitest isolates modules per file, so `issuerKeys()`'s cache starts empty).
 - Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo; phase 8 needs a stable host.
+- Phase 7 demo start: an **empty** wallet → "Demo: add last year's classical-only slips" → Upgrade → then "Bank login & get slips" for the rest. Seeding after hybrid slips of the same types are held leaves two live hybrid slips per type (the older shows "superseded" in the wallet but the bank has not revoked it).
+- `/api/issue/legacy` is a demo seed, not a production route; it uses 1 of Ravi's 10 `/api/issue` calls per 10 min.
+- `GET /api/reissue/challenge` has no login and writes one Supabase row per call (60/10 min per `clientKey`, which is spoofable off Cloudflare): phase 8 trusted-proxy fix should cover it, or add a global cap.
+- `REISSUE_CLASSICAL_CUTOFF` is read when the reissue globals are first built: restart the server after changing it.
+- A refused upgrade before the nonce step (cutoff, seal, issuer, stale, registry state) leaves the nonce unused; one refused at a signature uses it up (fetch a new challenge).
 - With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.
 
 ## Phase workflow

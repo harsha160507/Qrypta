@@ -5,7 +5,7 @@ import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
 import { hybridSign, type HybridSecretKeys } from "@/lib/crypto/hybrid";
 import { makeDisclosure } from "@/lib/sd/disclosure";
-import { HYBRID_ALG, type ClaimType, type HolderKeys, type Seal, type Slip, type SlipBody, type StatusRef } from "@/lib/types/slip";
+import { HYBRID_ALG, type ClaimType, type SealAlg, type HolderKeys, type Seal, type Slip, type SlipBody, type StatusRef } from "@/lib/types/slip";
 import { slipIdFromBody } from "./id";
 
 /** The `slips` table row. Ids, public keys, status and dates only: never claim values. */
@@ -13,10 +13,11 @@ export interface SlipRow {
   id: string;
   type: ClaimType;
   holder_ed25519: string;
-  holder_mldsa65: string;
+  /** Null only on legacy classical-only slips (slips/legacy.ts). */
+  holder_mldsa65: string | null;
   status_list: string;
   status_index: number;
-  alg: typeof HYBRID_ALG;
+  alg: SealAlg;
   issued_at: string;
   expires_at: string;
   /** Pseudonymous worker id at the bank (mock KYC record id, never a name); null if not tied to a login. */

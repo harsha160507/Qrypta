@@ -8,18 +8,24 @@ import { checkSlip, fetchIssuerInfo, fetchRevocation, readJson, type IssuerInfo 
 import { fyMonths, fyOfMonth, lastCompletedMonth } from "@/lib/slips/income";
 import { INCOME_TYPE, ISSUE_REQUEST_TYPES } from "@/lib/slips/issue-request";
 import { decodeDisclosure } from "@/lib/sd/disclosure";
+import { generateHybridKeys, hybridSign, publicKeysToB64u } from "@/lib/crypto/hybrid";
+import { upgradeSlip, UpgradeRefused } from "@/lib/reissue/build";
+import { reissueMessage } from "@/lib/reissue/message";
 import type { Slip } from "@/lib/types/slip";
+import type { LegacySigner } from "@/lib/wallet/keys";
 import { MIN_PIN_LENGTH } from "@/lib/wallet/crypto";
 import { enrolPrfPasskey, passkeyAvailability, passkeyPrfOutput } from "@/lib/wallet/passkey";
 import { browserKV, type KV, type WalletMeta } from "@/lib/wallet/storage";
 import {
   addPasskey,
+  legacyHolder,
   listSlips,
   lock,
   readMeta,
   removePasskey,
   removeSlip,
   resetWallet,
+  saveLegacySlips,
   saveSlips,
   setupWallet,
   unlockWithPin,
@@ -29,6 +35,12 @@ import {
 } from "@/lib/wallet/vault";
 
 type Phase = "loading" | "unsupported" | "setup" | "locked" | "unlocked";
+
+/** Phase 7 demo: "last year's" classical-only slips (the facts the delivery app asks for). */
+const LEGACY_DEMO_TYPES = ["AgeOver18", "DrivingLicenceValid"] as const;
+
+/** A legacy (one-seal) slip: not presentable, only upgradable. */
+const isLegacy = (s: Slip) => s.body.alg === "Ed25519";
 
 /** Lock after the app has been in the background this long. */
 const AUTO_LOCK_MS = 2 * 60_000;
@@ -46,6 +58,8 @@ export default function WalletApp() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [meta, setMeta] = useState<WalletMeta | undefined>();
   const [wallet, setWallet] = useState<OpenWallet | null>(null);
+  /** The old classical key legacy slips are bound to (phase 7 demo), if this wallet has one. */
+  const [legacyKey, setLegacyKey] = useState<LegacySigner | null>(null);
   const [slips, setSlips] = useState<Slip[]>([]);
   const [issuer, setIssuer] = useState<IssuerInfo | null>(null);
   /** Status-list bit per slip id (true = revoked by the bank). */
@@ -137,6 +151,7 @@ export default function WalletApp() {
     if (walletRef.current) lock(walletRef.current);
     walletRef.current = null;
     setWallet(null);
+    setLegacyKey(null);
     setSlips([]);
     setShare(null);
     setPhase((p) => (p === "unlocked" ? "locked" : p));
@@ -161,13 +176,16 @@ export default function WalletApp() {
     // List first: if a record fails to decrypt, wipe the keys instead of keeping an
     // unlocked wallet in memory behind the locked screen.
     let list: Slip[];
+    let legacy: LegacySigner | null;
     try {
       list = await listSlips(kv(), w);
+      legacy = await legacyHolder(kv(), w);
     } catch (e) {
       lock(w);
       throw e;
     }
     setWallet(w);
+    setLegacyKey(legacy);
     setSlips(list);
     setMeta(await readMeta(kv()));
     setPhase("unlocked");
@@ -319,8 +337,9 @@ export default function WalletApp() {
           onGetSlips={(username, password, coversThrough) =>
             run("Logging in to your bank…", async () => {
               // A slip the bank revoked (status list) counts as missing, so it is issued again.
+              // A legacy one-seal slip cannot be presented, so it counts as missing too.
               const missing = ISSUE_REQUEST_TYPES.filter(
-                (t) => !slips.some((s) => s.body.type === t && s.body.exp * 1000 > Date.now() && revocation.get(s.id) !== true),
+                (t) => !slips.some((s) => s.body.type === t && !isLegacy(s) && s.body.exp * 1000 > Date.now() && revocation.get(s.id) !== true),
               );
               if (missing.length === 0) {
                 setNotice("You already hold every slip your bank offers.");
@@ -361,6 +380,97 @@ export default function WalletApp() {
               await saveSlips(kv(), wallet, [slip]);
               setSlips(await listSlips(kv(), wallet));
               setNotice("Income slip refreshed. The bank revoked the old one; it stays here marked superseded (remove it, or present it to see it fail).");
+            })
+          }
+          legacyKey={legacyKey?.publicKey}
+          onSeedLegacy={(username, password) =>
+            run("Logging in to your bank…", async () => {
+              const legacy = await legacyHolder(kv(), wallet, { create: true });
+              setLegacyKey(legacy);
+              const issued = await withBank(username, password, async () => {
+                setBusy("Bank is re-creating last year's classical slips…");
+                const res = await fetch("/api/issue/legacy", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ holder: { ed25519: legacy!.publicKey }, types: LEGACY_DEMO_TYPES }),
+                });
+                return (await readJson<{ slips: Slip[] }>(res, "legacy issue")).slips;
+              });
+              const info = await fetchIssuerInfo();
+              setIssuer(info);
+              for (const s of issued) {
+                if (!checkSlip(s, info, { legacyHolder: legacy!.publicKey }).legacy?.ok) throw new Error(`Refused a ${s.body.type} legacy slip that failed its checks.`);
+              }
+              const added = await saveLegacySlips(kv(), wallet, legacy!, issued);
+              setSlips(await listSlips(kv(), wallet));
+              setNotice(`Added ${added} old classical-only slip${added === 1 ? "" : "s"} (one Ed25519 seal, old key). Verifiers refuse them until you upgrade.`);
+            })
+          }
+          onUpgrade={(old) =>
+            run("Upgrading to the double seal…", async () => {
+              if (!legacyKey) throw new Error("This wallet has no old classical key.");
+              const info = await fetchIssuerInfo();
+              setIssuer(info);
+              const notices: string[] = [];
+              const skipped: string[] = [];
+              try {
+                for (const s of old) {
+                  setBusy(`Upgrading ${s.body.type}: new keys sign, old key signs over them…`);
+                  let r;
+                  try {
+                    r = await upgradeSlip(s, { kind: "classical", ...legacyKey }, wallet.holder, info.issuer);
+                  } catch (e) {
+                    // Upgraded earlier (e.g. a save failed afterwards): move on to the next slip.
+                    if (e instanceof UpgradeRefused && e.reason === "already_upgraded") {
+                      skipped.push(s.body.type);
+                      continue;
+                    }
+                    throw e;
+                  }
+                  // The bank has already revoked the old slip: if this one cannot be kept, say how to recover.
+                  const lost = `The bank upgraded your ${s.body.type} slip and revoked the old one, but this phone could not keep the new one. Use "Bank login & get slips" to get it again (no new KYC).`;
+                  if (!checkSlip(r.slip, info, { holder: wallet.holder.publicKeys }).ok) throw new Error(`${lost} (The new slip failed its checks.)`);
+                  try {
+                    await saveSlips(kv(), wallet, [r.slip]);
+                  } catch (e) {
+                    throw new Error(`${lost} (${errText(e)})`);
+                  }
+                  notices.push(r.notice);
+                }
+              } finally {
+                // Refresh after partial progress too, so the list and the status check stay current.
+                setSlips(await listSlips(kv(), wallet));
+              }
+              const done = notices.length;
+              setNotice(
+                (done
+                  ? `Upgraded ${done} slip${done === 1 ? "" : "s"}: two seals, bound to this wallet's hybrid keys, no documents asked for. ` +
+                    `Bank notice (mock SMS): ${notices.join(" ")}`
+                  : "Nothing upgraded.") + (skipped.length ? ` Already upgraded earlier: ${skipped.join(", ")} (get it again with bank login if it is missing).` : ""),
+              );
+            })
+          }
+          onTamperDemo={(old) =>
+            run("Sending an upgrade with swapped-in keys…", async () => {
+              if (!legacyKey) throw new Error("This wallet has no old classical key.");
+              const info = await fetchIssuerInfo();
+              try {
+                await upgradeSlip(old, { kind: "classical", ...legacyKey }, wallet.holder, info.issuer, {
+                  // An attacker's keys: they even sign for themselves, but the old key signed ours.
+                  tamper: (signed) => {
+                    const evil = generateHybridKeys();
+                    const request = { ...signed.request, newHolderKeys: publicKeysToB64u(evil.pk) as Required<typeof signed.request.newHolderKeys> };
+                    return { ...signed, request, sigNew: hybridSign(reissueMessage(request), evil.sk) };
+                  },
+                });
+              } catch (e) {
+                if (e instanceof UpgradeRefused && e.reason === "bad_old_signature") {
+                  setNotice(`Rejected, as it should be (HTTP ${e.status}): ${e.message}. The slip is untouched; upgrade it for real below.`);
+                  return;
+                }
+                throw e;
+              }
+              throw new Error("The bank accepted swapped keys. This must never happen.");
             })
           }
           onAddPasskey={(pin) =>
@@ -530,6 +640,10 @@ function Unlocked({
   onRemoveSlip,
   onGetSlips,
   onRefreshIncome,
+  legacyKey,
+  onSeedLegacy,
+  onUpgrade,
+  onTamperDemo,
   onAddPasskey,
   onRemovePasskey,
   onReset,
@@ -546,6 +660,10 @@ function Unlocked({
   onRemoveSlip: (id: string) => void;
   onGetSlips: (username: string, password: string, coversThrough: string) => void;
   onRefreshIncome: (username: string, password: string, current: Slip) => void;
+  legacyKey: string | undefined;
+  onSeedLegacy: (username: string, password: string) => void;
+  onUpgrade: (old: Slip[]) => void;
+  onTamperDemo: (old: Slip) => void;
   onAddPasskey: (pin: string) => void;
   onRemovePasskey: () => void;
   onReset: () => void;
@@ -559,8 +677,9 @@ function Unlocked({
   const lastMonth = lastCompletedMonth(new Date());
   const incomeMonths = fyMonths(fyOfMonth(lastMonth)).filter((m) => m <= lastMonth);
   const [coversThrough, setCoversThrough] = useState(lastMonth);
+  const upgradable = slips.filter((s) => isLegacy(s) && s.body.exp * 1000 > Date.now() && revocation.get(s.id) !== true);
   const newest = new Map<string, Slip>();
-  for (const s of slips) if (!newest.has(s.body.type) || newest.get(s.body.type)!.body.iat < s.body.iat) newest.set(s.body.type, s);
+  for (const s of slips) if (!isLegacy(s) && (!newest.has(s.body.type) || newest.get(s.body.type)!.body.iat < s.body.iat)) newest.set(s.body.type, s);
   const income = newest.get(INCOME_TYPE);
   const incomeCovers = income
     ? (income.disclosures.map((d) => {
@@ -586,6 +705,23 @@ function Unlocked({
       </section>
 
       {shareSlot}
+
+      {upgradable.length > 0 && (
+        <section className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
+          <h2 className="font-semibold">Upgrade old slips to the quantum-safe double seal</h2>
+          <p className="text-sm text-amber-900">
+            {upgradable.length} slip{upgradable.length === 1 ? " has" : "s have"} only the classical Ed25519 seal and an old classical key. Verifiers refuse
+            them. Upgrading needs no documents and no bank login: your old key signs over this wallet&apos;s new hybrid keys, and the bank re-seals the same
+            facts with both seals.
+          </p>
+          <button type="button" className={btnPrimary} disabled={!!busy} onClick={() => onUpgrade(upgradable)}>
+            Upgrade {upgradable.length} slip{upgradable.length === 1 ? "" : "s"}
+          </button>
+          <button type="button" className={btnSecondary} disabled={!!busy} onClick={() => onTamperDemo(upgradable[0])}>
+            Demo: try it with swapped-in keys
+          </button>
+        </section>
+      )}
 
       <section className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
         <h2 className="font-semibold">Get slips from your bank</h2>
@@ -613,6 +749,12 @@ function Unlocked({
         <button type="button" className={btnPrimary} disabled={!!busy || !username || !password} onClick={() => onGetSlips(username, password, coversThrough)}>
           Bank login &amp; get slips
         </button>
+        {/* Demo start state only: with no legacy slips and none of these types held yet. */}
+        {!slips.some((s) => isLegacy(s) || (LEGACY_DEMO_TYPES as readonly string[]).includes(s.body.type)) && (
+          <button type="button" className={btnSecondary} disabled={!!busy || !username || !password} onClick={() => onSeedLegacy(username, password)}>
+            Demo: add last year&apos;s classical-only slips
+          </button>
+        )}
         {income && incomeCovers && incomeCovers < lastMonth && (
           <button type="button" className={btnSecondary} disabled={!!busy || !username || !password} onClick={() => onRefreshIncome(username, password, income)}>
             Refresh income slip ({incomeCovers} → {lastMonth})
@@ -626,7 +768,7 @@ function Unlocked({
         </h2>
         {slips.length === 0 && <p className="text-sm text-neutral-500">No slips yet.</p>}
         {slips.map((s) => {
-          const superseded = newest.get(s.body.type)?.id !== s.id;
+          const superseded = !isLegacy(s) && newest.get(s.body.type)?.id !== s.id;
           const revoked = revocation.get(s.id);
           return (
             <SlipCard
@@ -634,6 +776,7 @@ function Unlocked({
               slip={s}
               issuer={issuer}
               holder={pk}
+              legacyHolder={legacyKey}
               revoked={revoked}
               superseded={superseded}
               onRemove={superseded || revoked ? () => onRemoveSlip(s.id) : undefined}

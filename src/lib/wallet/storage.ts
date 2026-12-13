@@ -8,6 +8,9 @@
 //                     the browser never exposes its bytes)
 //   "holder:secret"   Sealed: ML-DSA-65 secret key + both holder public keys
 //   "slip:<random>"   Sealed: one whole slip (body, seal, disclosures) per record
+//   "holder:legacy-ed25519"  (phase 7 demo) non-extractable Ed25519 key of the OLD classical
+//                     wallet, which signs upgrade requests for legacy slips
+//   "holder:legacy"   Sealed: that legacy key's public key
 // Record names are random, not slip ids, so even the slip id stays encrypted.
 import type { Sealed } from "./crypto";
 
@@ -22,6 +25,8 @@ export const META_KEY = "meta";
 export const HOLDER_ED25519_KEY = "holder:ed25519";
 export const HOLDER_SECRET_KEY = "holder:secret";
 export const SLIP_PREFIX = "slip:";
+export const LEGACY_ED25519_KEY = "holder:legacy-ed25519";
+export const LEGACY_PUBLIC_KEY = "holder:legacy";
 
 export interface WalletMeta {
   v: 1;
