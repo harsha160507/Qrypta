@@ -1,0 +1,5 @@
+# Reverse proxy with automatic HTTPS.
+# Caddy builds on Go 1.24+ negotiate hybrid X25519MLKEM768 by default.
+qrypta.localhost {
+	reverse_proxy localhost:3000
+}
