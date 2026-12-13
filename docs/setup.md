@@ -24,7 +24,6 @@ Supabase is the hosted database. You only do this once.
 1. Go to <https://supabase.com>, sign up, and click **New project**. Pick any name and a database password (save it somewhere), and the region closest to you. Wait a minute while it starts.
 2. In the left menu open **SQL Editor**, click **New query**, paste the whole contents of [supabase/migrations/001_init.sql](../supabase/migrations/001_init.sql) and click **Run**. You should see "Success". The tables now appear under **Table Editor**, each with row level security (RLS) turned on. That is on purpose: with RLS on and no rules, the public key in the browser cannot read or change anything; only the app's server code can.
 3. Make your own settings file by copying the example:
-
    ```
    cp .env.example .env.local
    ```
