@@ -13,8 +13,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 0 Setup and HTTPS | **Done** (2026-12-13) | Supabase tables live with RLS, `.env.local` filled, tunnel verified on phone and laptop |
 | 1 Crypto core | **Done** (2026-12-13) | 33 tests; see below |
 | 2 Issuance | **Done** (2026-12-13) | 121 tests; see below |
-| 3 Wallet | Next | Must also gate `POST /api/issue` with mock bank login |
-| 4 Presentation and verification | Todo | Unlocks demo step 2 |
+| 3 Wallet | **Done** (2026-12-13) | 200 tests; still to check on the demo phone: passkey/PRF, installed PWA, IndexedDB in DevTools |
+| 4 Presentation and verification | Next | Unlocks demo step 2 |
 | 5 Revocation and income slip | Todo | |
 | 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
 | 7 Upgrade without KYC | Todo | |
@@ -26,7 +26,7 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 ### What phase 0 delivered
 - Skeleton: pages `/`, `/issuer`, `/wallet`, `/verify`, `/operator`; API route stubs returning 501; lib stubs that throw `"TODO"` (implement only in their phase).
 - Real code already: slip types (`src/lib/types/slip.ts`), canonical JSON, base64url helpers, FY + income bands (`src/lib/slips/income.ts`), fraud rule thresholds (`src/lib/fraud/rules.ts`), `GET /api/health` → `{ ok: true, phase: 0 }`.
-- Pinned deps: next ^16.5.1, react ^19.3.1, typescript ^7.0.2, tailwindcss ^4.3.5, vitest ^5.1.2, @noble/post-quantum ^0.8.0, @noble/curves ^2.5.0, @noble/hashes ^2.5.0, @supabase/supabase-js ^2.120.0, @simplewebauthn/browser ^14.2.0. Node ^22.12 || ^24 || >=26 (`engines`).
+- Pinned deps: next ^16.5.1, react ^19.3.1, typescript ^7.0.2, tailwindcss ^4.3.5, vitest ^5.1.2, @noble/post-quantum ^0.8.0, @noble/curves ^2.5.0, @noble/hashes ^2.5.0, @supabase/supabase-js ^2.120.0 (`@simplewebauthn/browser` removed in phase 3: unused). Phase 3 added idb-keyval. Node ^22.12 || ^24 || >=26 (`engines`).
 - Supabase schema `supabase/migrations/001_init.sql` with RLS enabled on all 5 tables (no policies: browser key can do nothing; server uses the service-role key).
 - PWA manifest, unregistered `public/sw.js`, placeholder icons (`scripts/make-icons.mjs`).
 - Dev HTTPS: `npm run tunnel` (Cloudflare quick tunnel); `allowedDevOrigins: ["*.trycloudflare.com"]`.
@@ -46,7 +46,19 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `slips/issue-request.ts` strict validation; `slips/issue-handler.ts` (413/400/404/generic 500); `http/read-body.ts` `readBodyCapped` (reuse in `/v/[sessionId]`, `/api/reissue`).
 - Mock worker Ravi in `issuer/mock-workers.ts` (server-only); demo types AgeOver18, DrivingLicenceValid, IdentityVerified, BankAccountVerified, TTL 365 days.
 - `/issuer` page: throwaway demo holder keys (public halves only), issue, in-browser verifier checks.
-- Open for later phases: phase 3 gates `/api/issue` (session-bound workerId, rate limit). Phase 5: Postgres `set_bit` is LSB-first per byte, so revoke bit i with `set_bit(bits, (i>>3)*8 + (7-(i&7)), 1)`, atomically in SQL; decide whether `status.list` becomes a full URL. Status list "1" already has used indexes (next_index ≈ 98) from tests: harmless.
+- Open for later phases: Phase 5: Postgres `set_bit` is LSB-first per byte, so revoke bit i with `set_bit(bits, (i>>3)*8 + (7-(i&7)), 1)`, atomically in SQL; decide whether `status.list` becomes a full URL. Status list "1" already has used indexes (next_index ≈ 98) from tests: harmless.
+
+### What phase 3 delivered
+- Mock bank login: `POST /api/bank/login` `{username, password}` (demo `ravi` / `pune-gig-2026`, `bank/demo-login.ts`, public on purpose), `POST /api/bank/logout`, `GET /api/bank/session`. Cookie `qrypta_bank`: HttpOnly, SameSite=Strict, `Path=/api`, 15 min, `Secure` when https or `X-Forwarded-Proto: https`. Token `v1.<payload>.<HMAC-SHA-256(SESSION_SECRET)>`, stateless (`bank/session.ts`, glue in `bank/session-server.ts`).
+- `POST /api/issue` now: 401 without session, 415 unless JSON, body is `{holder, types}` only (`workerId` in body = 400), worker from session, 429 after 10 well-formed requests / 10 min / worker. Login: 30 attempts / 10 min per IP, plus 10 **failed** logins / 10 min per username (successes never count, so rehearsals cannot lock `ravi` out). Limiters in memory (`http/rate-limit.ts`), reset on restart. `/issuer` page logs in with the demo login, issues, logs out.
+- Wallet key hierarchy (`wallet/crypto.ts`, `vault.ts`): random 256-bit DEK, wrapped (AES-GCM) under PIN-KEK (PBKDF2-SHA-256, 600k, 16-byte salt, min 6 chars) and optionally passkey-KEK (PRF output → HKDF-SHA-256, salt). Wrong PIN = tag failure → `WrongPinError`. AAD = `qrypta-wallet/v1/<record name>`. Adding a passkey later needs the PIN.
+- IndexedDB (`qrypta-wallet`/`kv`): `meta` (salts, iterations, credential id, wrapped DEKs), `holder:ed25519` (non-extractable CryptoKey handle), `holder:secret` (sealed: ML-DSA sk + both pks), `slip:<random>` (sealed whole slip). Random record names, so slip ids stay encrypted. `KV` interface: `browserKV()` (idb-keyval) / `memoryKV()` (tests).
+- Holder keys (`wallet/keys.ts`): WebCrypto Ed25519 non-extractable + noble ML-DSA-65; `holderSign` / `HolderSigner.sign` return a `Seal` that `hybridVerify` accepts. Unlock checks the CryptoKey matches the encrypted pk.
+- Passkey (`wallet/passkey.ts`): raw `navigator.credentials` (not @simplewebauthn), local only, PRF salt via `eval.first`; second prompt if PRF output is not returned at create. Not enabled → `PrfUnsupportedError`, PIN still works.
+- `slips/check.ts`: `checkSlip` (recomputed id, per-seal display + `hybridVerify` verdict, disclosures must cover every `_sd` hash exactly once, holder binding, expiry), `fetchIssuerInfo`, `readJson`. `hybridVerifyDetailed` in hybrid.ts is display only.
+- `/wallet`: setup → locked → unlocked (SlipCards, "Bank login & get slips" fetches only missing types, checks each slip before saving, lock, add/remove passkey, delete wallet; locked screen has "Forgot PIN: delete wallet"). Unlock wipes keys if any record fails to decrypt. Auto-lock after 2 min hidden.
+- PWA: manifest `id`, icons 192/512; `sw.js` v2 registered in production only (scope `/wallet`; dev unregisters): navigations network-first, `/_next/static/` and `/icons/` cache-first, `/api/` and `/v/` never cached.
+- New env `SESSION_SECRET` (base64url ≥ 32 bytes).
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -143,14 +155,16 @@ src/app/{issuer,wallet,verify,operator}/page.tsx   screens
 src/app/api/issue | revoke | status-list/[listId] | issuer/keys
 src/app/api/reissue | reissue/challenge | income/refresh
 src/app/api/sessions | fraud/events | fraud/alerts | health
+src/app/api/bank/login | logout | session          mock bank login (session cookie for /api/issue)
 src/app/v/[sessionId]/route.ts                      wallet ↔ verifier session (GET request, POST presentation)
 src/lib/types/slip.ts        shared types (single source of truth)
 src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal)
 src/lib/sd/disclosure.ts     salted-hash disclosures
 src/lib/status-list/         bitstring revocation
-src/lib/slips/               issue.ts, income.ts
+src/lib/slips/               issue.ts, income.ts, check.ts (client-side slip checks)
 src/lib/presentation/        build.ts (wallet), verify.ts (verifier)
-src/lib/wallet/              storage.ts, keys.ts, passkey.ts (client only)
+src/lib/wallet/              crypto.ts, storage.ts, keys.ts, passkey.ts, vault.ts (browser APIs; no server imports)
+src/lib/bank/                session.ts, session-server.ts (server-only), demo-login.ts
 src/lib/fraud/               fingerprint.ts, rules.ts
 src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
 src/lib/issuer/keys.ts       issuer secret keys, server-only
@@ -170,13 +184,19 @@ tests/                       Vitest
 - Vitest aliases `server-only` to its no-op module (`vitest.config.mts`), so server modules are testable.
 - Next 16 has no `next lint` and `next build` does not lint; there is no lint script.
 - npm 11 warns that esbuild's postinstall is not in allowScripts: harmless (`tsx` works).
-- `public/sw.js` is not registered yet. When phase 3 registers it: network-first for navigations, never cache `/api/` or `/v/` (stale status lists would break revocation), version the cache, do not register in dev.
+- `public/sw.js` is registered only by production builds; bump `VERSION` in it when caching rules change. Test the installed PWA with `npm run build && npm start` plus the tunnel, not `npm run dev`.
 - Windows: stopping `npx next start` does not kill the node child; stop servers by PID tree (`taskkill /PID <pid> /T /F`).
 - Gitignore rules for root folders need a leading slash (`/keys/`); `keys/` once hid `src/app/api/issuer/keys/`.
 - noble `verify` throws on wrong-length input; always go through `hybridVerify`. `ml_dsa65.sign(msg, sk)` is message-first and hedged (non-deterministic sigs).
 - Holder Ed25519 is a WebCrypto non-extractable key: phases 3/4 sign that half with WebCrypto, not `hybridSign`; its sigs still verify with noble.
 - Phase 7 needs a separate, explicitly named `classicalVerify` for legacy Ed25519-only slips (before `REISSUE_CLASSICAL_CUTOFF` only). Never loosen `hybridVerify`.
+- Wallet modules run in Node tests unchanged (Node 22+ WebCrypto has Ed25519, PBKDF2, HKDF, AES-GCM); IndexedDB is swapped for `memoryKV()`. Pass `{ iterations }` low in tests; 600k is the default.
+- WebCrypto calls want `Uint8Array<ArrayBuffer>`: wrap noble output with `buf()` from `wallet/crypto.ts`.
+- `WebAuthn create/get` need a fresh user gesture on iOS Safari: start the passkey call first in a click handler, before PBKDF2 or fetches.
+- Bank session tokens are stateless: logout clears the cookie only; a copied token stays valid until `exp` (15 min).
 - `qrypta.localhost` in the Caddyfile is not reachable from a phone; fix in phase 8.
+- Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo; phase 8 needs a stable host.
+- With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.
 
 ## Phase workflow
 Each phase: a builder pass implements it, a tester pass runs everything independently, a reviewer pass checks it against the phase's "Done when" in docs/build-phases.md. Fix review findings, rerun checks, then commit and push.

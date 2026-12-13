@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { handleIssue, type IssueDeps } from "@/lib/slips/issue-handler";
+import { handleIssue, type IssueAuth, type IssueDeps } from "@/lib/slips/issue-handler";
 import { parseIssueRequest, ISSUABLE_TYPES } from "@/lib/slips/issue-request";
 import type { SlipRow, SlipStore } from "@/lib/slips/issue";
 import { generateHybridKeys, hybridVerify, publicKeysToB64u } from "@/lib/crypto/hybrid";
@@ -8,6 +8,7 @@ import { fromB64u, toB64u, utf8 } from "@/lib/crypto/encoding";
 import { decodeDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
 import { getWorker } from "@/lib/issuer/mock-workers";
 import type { Slip } from "@/lib/types/slip";
+import { createRateLimiter } from "@/lib/http/rate-limit";
 
 const issuer = generateHybridKeys();
 const issuerPk = publicKeysToB64u(issuer.pk);
@@ -31,8 +32,10 @@ function deps(overrides: Partial<IssueDeps> = {}) {
   return { d, rows, store };
 }
 
-const good = { workerId: "ravi", holder, types: ["AgeOver18", "DrivingLicenceValid"] };
-const post = (body: unknown, d = deps().d) => handleIssue(typeof body === "string" ? body : JSON.stringify(body), d);
+const good = { holder, types: ["AgeOver18", "DrivingLicenceValid"] };
+const RAVI: IssueAuth = { workerId: "ravi" };
+const post = (body: unknown, d = deps().d, auth: IssueAuth | null = RAVI) =>
+  handleIssue(typeof body === "string" ? body : JSON.stringify(body), d, auth);
 
 describe("parseIssueRequest", () => {
   it("accepts a well-formed request", () => {
@@ -55,8 +58,7 @@ describe("parseIssueRequest", () => {
     ["non-object", []],
     ["null", null],
     ["unknown field", { ...good, claims: { ageOver18: true } }],
-    ["missing workerId", { holder, types: ["AgeOver18"] }],
-    ["bad workerId", { ...good, workerId: "../etc" }],
+    ["workerId in the body (comes from the session)", { ...good, workerId: "ravi" }],
     ["missing holder", { ...good, holder: undefined }],
     ["holder extra field", { ...good, holder: { ...holder, rsa: "x" } }],
     ["holder missing mldsa65", { ...good, holder: { ed25519: holder.ed25519 } }],
@@ -160,11 +162,10 @@ describe("handleIssue", () => {
   it.each([
     ["invalid JSON", "{not json", 400],
     ["validation failure", JSON.stringify({ ...good, types: ["IncomeRecordFY"] }), 400],
-    ["unknown worker", JSON.stringify({ ...good, workerId: "nobody" }), 404],
     ["oversized body", JSON.stringify({ ...good, pad: "x".repeat(20_000) }), 413],
   ])("returns an error for %s and touches no store", async (_n, raw, status) => {
     const { d, store } = deps();
-    const res = await handleIssue(raw as string, d);
+    const res = await handleIssue(raw as string, d, RAVI);
     expect(res.status).toBe(status);
     expect(store.allocateStatusIndexes).not.toHaveBeenCalled();
     expect(store.insertSlips).not.toHaveBeenCalled();
@@ -183,5 +184,42 @@ describe("handleIssue", () => {
     const noDb = await post(good, deps({ store: failing }).d);
     expect(noDb).toEqual({ status: 500, body: { error: "issuance failed" } });
     spy.mockRestore();
+  });
+});
+
+describe("handleIssue: bank login session (phase 3)", () => {
+  it("returns 401 without a session and touches no store", async () => {
+    const { d, store } = deps();
+    const res = await post(good, d, null);
+    expect(res).toEqual({ status: 401, body: { error: "bank login required" } });
+    expect(store.allocateStatusIndexes).not.toHaveBeenCalled();
+  });
+
+  it("takes the worker id from the session, not the body", async () => {
+    const workerClaims = vi.fn((id: string) => getWorker(id)?.claims);
+    const { d } = deps({ workerClaims });
+    const res = await post(good, d, { workerId: "ravi" });
+    expect(res.status).toBe(200);
+    expect(workerClaims).toHaveBeenCalledWith("ravi");
+    // A body naming a worker is refused outright, even one matching the session.
+    const withId = await post({ ...good, workerId: "ravi" }, deps().d, { workerId: "ravi" });
+    expect(withId.status).toBe(400);
+  });
+
+  it("returns 404 for a session whose worker has no KYC record", async () => {
+    const { d, store } = deps();
+    const res = await post(good, d, { workerId: "nobody" });
+    expect(res.status).toBe(404);
+    expect(store.insertSlips).not.toHaveBeenCalled();
+  });
+
+  it("rate-limits issuance per worker with 429", async () => {
+    const limiter = createRateLimiter({ limit: 2, windowMs: 60_000, now: () => 0 });
+    const { d, store } = deps({ allowIssue: (w) => limiter.hit(w) });
+    expect((await post(good, d)).status).toBe(200);
+    expect((await post(good, d)).status).toBe(200);
+    const third = await post(good, d);
+    expect(third.status).toBe(429);
+    expect(store.insertSlips).toHaveBeenCalledTimes(2);
   });
 });

@@ -12,19 +12,27 @@ export const SLIP_TTL_SECONDS: Record<IssuableType, number> = {
   BankAccountVerified: 365 * 24 * 3600,
 };
 
+/** Who is asking: the worker id from the verified bank login session (never the body). */
+export interface IssueAuth {
+  workerId: string;
+}
+
 export interface IssueDeps {
   store: SlipStore;
   issuer: () => IssuerSigner;
   /** Server-side KYC record lookup: claim values never come from the client. */
   workerClaims: (workerId: string) => Record<IssuableType, Record<string, unknown>> | undefined;
   now?: () => Date;
+  /** Rate limit per worker: false = refuse with 429. Omitted = no limit (tests). */
+  allowIssue?: (workerId: string) => boolean;
 }
 
 export type IssueResponse =
   | { status: 200; body: { slips: Slip[] } }
-  | { status: 400 | 404 | 413 | 500; body: { error: string } };
+  | { status: 400 | 401 | 404 | 413 | 429 | 500; body: { error: string } };
 
-export async function handleIssue(rawBody: string, deps: IssueDeps): Promise<IssueResponse> {
+export async function handleIssue(rawBody: string, deps: IssueDeps, auth: IssueAuth | null): Promise<IssueResponse> {
+  if (!auth) return { status: 401, body: { error: "bank login required" } };
   if (new TextEncoder().encode(rawBody).length > MAX_ISSUE_REQUEST_BYTES) {
     return { status: 413, body: { error: "request body too large" } };
   }
@@ -38,8 +46,12 @@ export async function handleIssue(rawBody: string, deps: IssueDeps): Promise<Iss
   if (!parsed.ok) return { status: 400, body: { error: parsed.error } };
   const req = parsed.value;
 
-  const claims = deps.workerClaims(req.workerId);
+  const claims = deps.workerClaims(auth.workerId);
   if (!claims) return { status: 404, body: { error: "unknown worker" } };
+  // Counted only for well-formed requests from a logged-in worker.
+  if (deps.allowIssue && !deps.allowIssue(auth.workerId)) {
+    return { status: 429, body: { error: "too many issue requests; try again later" } };
+  }
 
   try {
     // All requested types in one allocation and one insert: all slips or none.

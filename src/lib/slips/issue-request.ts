@@ -12,8 +12,11 @@ export type IssuableType = (typeof ISSUABLE_TYPES)[number];
 /** Largest request body accepted (a request is ~3 KB: the ML-DSA-65 key is 2,603 base64url chars). */
 export const MAX_ISSUE_REQUEST_BYTES = 16 * 1024;
 
+/**
+ * The worker id is NOT part of the body: /api/issue takes it from the bank login
+ * session (phase 3), so a body naming a worker is rejected as an unknown field.
+ */
 export interface IssueRequest {
-  workerId: string;
   holder: { ed25519: string; mldsa65: string };
   types: IssuableType[];
 }
@@ -21,7 +24,6 @@ export interface IssueRequest {
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const B64U = /^[A-Za-z0-9_-]+$/;
-const WORKER_ID = /^[a-z0-9-]{1,32}$/;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -55,12 +57,11 @@ function checkEd25519Point(v: string): string | null {
 
 export function parseIssueRequest(input: unknown): ParseResult<IssueRequest> {
   if (!isPlainObject(input)) return { ok: false, error: "body must be a JSON object" };
-  const allowed = new Set(["workerId", "holder", "types"]);
+  const allowed = new Set(["holder", "types"]);
   const extra = Object.keys(input).filter((k) => !allowed.has(k));
   if (extra.length) return { ok: false, error: `unknown field(s): ${extra.join(", ")}` };
 
-  const { workerId, holder, types } = input;
-  if (typeof workerId !== "string" || !WORKER_ID.test(workerId)) return { ok: false, error: "workerId is invalid" };
+  const { holder, types } = input;
 
   if (!isPlainObject(holder)) return { ok: false, error: "holder must be an object {ed25519, mldsa65}" };
   const holderExtra = Object.keys(holder).filter((k) => k !== "ed25519" && k !== "mldsa65");
@@ -84,7 +85,6 @@ export function parseIssueRequest(input: unknown): ParseResult<IssueRequest> {
   return {
     ok: true,
     value: {
-      workerId,
       holder: { ed25519: holder.ed25519 as string, mldsa65: holder.mldsa65 as string },
       types: types as IssuableType[],
     },

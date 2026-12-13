@@ -16,28 +16,27 @@
     "demo:stacking": "tsx scripts/demo-stacking.ts"
   },
   "dependencies": {
-    "next": "^16.5.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "@noble/post-quantum": "^0.8.0",
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
+    "@noble/post-quantum": "^0.8.0",
     "@supabase/supabase-js": "^2.120.0",
-    "@simplewebauthn/browser": "^14.2.0",
+    "html5-qrcode": "^2.3.9",
     "idb-keyval": "^6.3.0",
+    "next": "^16.5.1",
     "qrcode": "^1.5.4",
-    "server-only": "^0.0.1",
-    "html5-qrcode": "^2.3.9"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
+    "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@types/qrcode": "^1.5.6",
     "tailwindcss": "^4.3.5",
-    "@tailwindcss/postcss": "^4.3.5",
     "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
 }

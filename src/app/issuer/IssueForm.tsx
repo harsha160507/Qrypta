@@ -1,9 +1,12 @@
 "use client";
 // Issue slips to a holder and check the result the way a verifier would.
-// Until the wallet exists (phase 3) the page makes throwaway demo holder keys in the
-// browser. Only the public halves are kept; the secret halves are dropped at once, so
-// slips issued here can never be presented (no holder proof is possible).
+// /api/issue needs the worker's bank login session (phase 3), so this page logs in with
+// the worker's mock bank credentials, issues, then logs out. The holder keys here are
+// throwaway demo keys: only the public halves are kept, so slips issued here can never be
+// presented (no holder proof is possible). Real slips are fetched by the wallet (/wallet).
 import { useState } from "react";
+import { DEMO_BANK_LOGIN } from "@/lib/bank/demo-login";
+import { readJson } from "@/lib/slips/check";
 import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
 import { generateHybridKeys, hybridVerify, publicKeysToB64u } from "@/lib/crypto/hybrid";
@@ -30,24 +33,10 @@ interface Checked {
 
 interface IssuerInfo { issuer: string; alg: string; keys: Required<HolderKeys> }
 
-/** Parse a JSON response; on failure report the HTTP status and any server error text. */
-async function readJson<T>(res: Response, what: string): Promise<T> {
-  const text = await res.text();
-  let json: unknown = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    /* not JSON: e.g. a proxy error page */
-  }
-  if (!res.ok || json === null) {
-    const msg = json && typeof json === "object" && "error" in json ? String((json as { error: unknown }).error) : "unexpected response";
-    throw new Error(`${what} failed (HTTP ${res.status}): ${msg}`);
-  }
-  return json as T;
-}
-
 export default function IssueForm({ workers }: { workers: { id: string; displayName: string; city: string }[] }) {
-  const [workerId, setWorkerId] = useState(workers[0]?.id ?? "");
+  const [username, setUsername] = useState<string>(DEMO_BANK_LOGIN.username);
+  const [password, setPassword] = useState<string>(DEMO_BANK_LOGIN.password);
+  const [loggedInAs, setLoggedInAs] = useState<string | null>(null);
   const [types, setTypes] = useState<Set<IssuableType>>(new Set(ISSUABLE_TYPES));
   const [holder, setHolder] = useState<Required<HolderKeys> | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,12 +65,27 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
     setResults([]);
     try {
       const holderKeys = holder ?? newHolderKeys();
-      const res = await fetch("/api/issue", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workerId, holder: holderKeys, types: ISSUABLE_TYPES.filter((t) => types.has(t)) }),
-      });
-      const json = await readJson<{ slips: Slip[] }>(res, "issue");
+      // The worker id comes from the bank login session, not from this request.
+      const login = await readJson<{ displayName: string }>(
+        await fetch("/api/bank/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        }),
+        "bank login",
+      );
+      setLoggedInAs(login.displayName);
+      let json: { slips: Slip[] };
+      try {
+        const res = await fetch("/api/issue", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ holder: holderKeys, types: ISSUABLE_TYPES.filter((t) => types.has(t)) }),
+        });
+        json = await readJson<{ slips: Slip[] }>(res, "issue");
+      } finally {
+        await fetch("/api/bank/logout", { method: "POST" }).catch(() => {});
+      }
 
       // Check like a verifier: fetch the issuer's published keys, never trust embedded ones.
       const info = await readJson<IssuerInfo>(await fetch("/api/issuer/keys"), "issuer keys");
@@ -113,17 +117,27 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
   return (
     <div className="mt-6 space-y-6">
       <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
-        <label className="block text-sm font-medium text-neutral-700" htmlFor="worker">Worker (KYC done)</label>
-        <select
-          id="worker"
-          className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
-          value={workerId}
-          onChange={(e) => setWorkerId(e.target.value)}
-        >
-          {workers.map((w) => (
-            <option key={w.id} value={w.id}>{w.displayName}, {w.city}</option>
-          ))}
-        </select>
+        <div className="text-sm font-medium text-neutral-700">Worker bank login (KYC on file)</div>
+        <p className="mt-1 text-xs text-neutral-500">
+          Workers on file: {workers.map((w) => `${w.displayName}, ${w.city}`).join("; ")}. Slips are issued to the logged-in
+          worker only; demo login {DEMO_BANK_LOGIN.username} / {DEMO_BANK_LOGIN.password}.
+        </p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <input
+            aria-label="Bank username"
+            className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+          <input
+            aria-label="Bank password"
+            type="password"
+            className="w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+        {loggedInAs && <p className="mt-1 text-xs text-neutral-500">Last issued to: {loggedInAs}</p>}
 
         <fieldset className="mt-5">
           <legend className="text-sm font-medium text-neutral-700">Slips to issue</legend>
@@ -143,8 +157,8 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
         <div className="mt-5 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <div className="font-medium">Demo holder keys</div>
           <p className="mt-1 text-amber-800">
-            The wallet arrives in phase 3. For now this page generates a throwaway Ed25519 + ML-DSA-65 key pair in the
-            browser and binds the slips to it.
+            This page generates a throwaway Ed25519 + ML-DSA-65 key pair in the browser and binds the slips to it. To get
+            usable slips, use the wallet at /wallet.
           </p>
           {holder && (
             <p className="mt-2 break-all font-mono text-xs">
@@ -160,7 +174,7 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
 
         <button
           type="button"
-          disabled={busy || types.size === 0 || !workerId}
+          disabled={busy || types.size === 0 || !username || !password}
           onClick={issue}
           className="mt-5 w-full rounded-lg bg-neutral-900 px-4 py-2.5 font-medium text-white disabled:opacity-40"
         >

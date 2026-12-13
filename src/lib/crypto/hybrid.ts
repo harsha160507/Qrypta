@@ -91,3 +91,31 @@ export function hybridVerify(msg: Uint8Array, seal: Seal, pk: HybridPublicKeys |
     return false;
   }
 }
+
+/**
+ * Per-algorithm result, for display only (SlipCard shows each seal). Decisions must use
+ * `valid` (= both pass), which is exactly hybridVerify's answer. Never throws.
+ */
+export function hybridVerifyDetailed(
+  msg: Uint8Array,
+  seal: Seal,
+  pk: HybridPublicKeys | HolderKeys,
+): { ed25519: boolean; mldsa65: boolean; valid: boolean } {
+  let edOk = false;
+  let pqOk = false;
+  try {
+    const edSig = decode(seal?.ed25519, LENGTHS.ed25519.signature);
+    const edPk = decode(pk?.ed25519, LENGTHS.ed25519.publicKey);
+    edOk = !!edSig && !!edPk && ed25519.verify(edSig, msg, edPk, { zip215: false }) === true;
+  } catch {
+    edOk = false;
+  }
+  try {
+    const pqSig = decode(seal?.mldsa65, LENGTHS.mldsa65.signature);
+    const pqPk = decode(pk?.mldsa65, LENGTHS.mldsa65.publicKey);
+    pqOk = !!pqSig && !!pqPk && ml_dsa65.verify(pqSig, msg, pqPk) === true;
+  } catch {
+    pqOk = false;
+  }
+  return { ed25519: edOk, mldsa65: pqOk, valid: edOk && pqOk && hybridVerify(msg, seal, pk) };
+}

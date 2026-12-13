@@ -1,6 +1,129 @@
 "use client";
 
-// Shows a slip: type, issuer, expiry, seal status (two seals), holder keys.
-export default function SlipCard(_props: Record<string, unknown>) {
-  return <div>TODO: SlipCard</div>;
+// Shows a slip: type, issuer, issue/expiry dates, both seals checked in the browser
+// against the issuer keys from /api/issuer/keys, holder key fingerprints, and the slip id
+// recomputed from the body (a sent id is never trusted).
+import { useMemo } from "react";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { fromB64u, toB64u } from "@/lib/crypto/encoding";
+import { decodeDisclosure } from "@/lib/sd/disclosure";
+import { checkSlip, type IssuerInfo } from "@/lib/slips/check";
+import type { ClaimType, HolderKeys, Slip } from "@/lib/types/slip";
+
+export const SLIP_LABELS: Record<ClaimType, string> = {
+  IdentityVerified: "Identity verified",
+  AgeOver18: "Age over 18",
+  IncomeRecordFY: "Income record (FY)",
+  BankAccountVerified: "Bank account verified",
+  CityPin: "City / PIN code",
+  DrivingLicenceValid: "Driving licence valid",
+  BackgroundCheckPassed: "Background check passed",
+};
+
+/** Short, human-comparable fingerprint of a base64url public key. */
+export function keyFingerprint(b64u: string | undefined): string {
+  if (!b64u) return "none";
+  try {
+    return toB64u(sha256(fromB64u(b64u))).slice(0, 10);
+  } catch {
+    return "invalid";
+  }
+}
+
+const fmtDate = (s: number) => new Date(s * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+
+function Mark({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${ok ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>
+      {ok ? "✓" : "✗"} {label}
+    </span>
+  );
+}
+
+export default function SlipCard({ slip, issuer, holder }: { slip: Slip; issuer: IssuerInfo | null; holder?: Required<HolderKeys> }) {
+  const check = useMemo(() => {
+    if (!issuer) return null;
+    try {
+      return checkSlip(slip, issuer, { holder });
+    } catch {
+      return null;
+    }
+  }, [slip, issuer, holder]);
+
+  const claims = useMemo(() => {
+    try {
+      return slip.disclosures.map((d) => decodeDisclosure(d)).map(([, name, value]) => ({ name, value }));
+    } catch {
+      return [];
+    }
+  }, [slip]);
+
+  const status = !issuer ? "checking" : !check ? "invalid" : check.ok ? "valid" : check.expired && check.sealsOk ? "expired" : "invalid";
+  const badge = {
+    checking: "bg-neutral-100 text-neutral-600",
+    valid: "bg-emerald-100 text-emerald-800",
+    expired: "bg-amber-100 text-amber-800",
+    invalid: "bg-red-100 text-red-800",
+  }[status];
+
+  return (
+    <article className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-semibold">{SLIP_LABELS[slip.body.type] ?? slip.body.type}</h3>
+          <p className="truncate font-mono text-xs text-neutral-500">{slip.body.type}</p>
+        </div>
+        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge}`}>{status}</span>
+      </div>
+
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        <dt className="text-neutral-500">Issuer</dt>
+        <dd className="truncate font-mono text-xs leading-5">{slip.body.iss}</dd>
+        <dt className="text-neutral-500">Issued</dt>
+        <dd>{fmtDate(slip.body.iat)}</dd>
+        <dt className="text-neutral-500">Expires</dt>
+        <dd>{fmtDate(slip.body.exp)}</dd>
+      </dl>
+
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {check ? (
+          <>
+            <Mark ok={check.seals.ed25519} label="Ed25519 seal" />
+            <Mark ok={check.seals.mldsa65} label="ML-DSA-65 seal" />
+            {!check.issuerKnown && <Mark ok={false} label="unknown issuer" />}
+            <Mark ok={check.disclosuresOk} label="facts match _sd" />
+            {check.boundToHolder !== undefined && <Mark ok={check.boundToHolder} label="bound to this wallet" />}
+          </>
+        ) : (
+          <span className="text-xs text-neutral-500">{issuer ? "Could not check this slip." : "Fetching issuer keys…"}</span>
+        )}
+      </div>
+
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer text-neutral-600">Facts and keys</summary>
+        <table className="mt-2 w-full text-xs">
+          <tbody>
+            {claims.map((c) => (
+              <tr key={c.name} className="border-t border-neutral-100">
+                <td className="py-1 pr-3 font-mono text-neutral-600">{c.name}</td>
+                <td className="break-all py-1 font-mono">{JSON.stringify(c.value)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+          <dt className="text-neutral-500">Holder Ed25519</dt>
+          <dd className="font-mono">{keyFingerprint(slip.body.sub.ed25519)}</dd>
+          <dt className="text-neutral-500">Holder ML-DSA-65</dt>
+          <dd className="font-mono">{keyFingerprint(slip.body.sub.mldsa65)}</dd>
+          <dt className="text-neutral-500">Slip id</dt>
+          <dd className="break-all font-mono">{check?.id ?? "…"}</dd>
+          <dt className="text-neutral-500">Status</dt>
+          <dd className="font-mono">list {slip.body.status.list} #{slip.body.status.index}</dd>
+          <dt className="text-neutral-500">Algorithm</dt>
+          <dd className="font-mono">{slip.body.alg}</dd>
+        </dl>
+      </details>
+    </article>
+  );
 }

@@ -43,6 +43,14 @@ The secret (service-role) key can read and write everything, so never share it, 
 
 Leave the issuer key lines (`ISSUER_ED25519_SK`, `ISSUER_MLDSA65_SK`) and `FRAUD_FINGERPRINT_KEY` empty for now. Issuer keys are generated in phase 1 with `npm run keys:issuer`.
 
+Also set `SESSION_SECRET` (phase 3): the key that signs the mock bank login cookie. Generate one with:
+
+```
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+and paste the output after `SESSION_SECRET=` in `.env.local`. Without it, bank login and `/api/issue` return an error.
+
 The app still starts if these values are empty; only the parts that talk to the database will fail.
 
 ## 3. Install cloudflared (for HTTPS on the phone)
