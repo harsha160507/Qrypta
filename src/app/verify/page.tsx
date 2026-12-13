@@ -8,7 +8,7 @@ import { SLIP_LABELS } from "@/components/SlipCard";
 import VerifyResult from "@/components/VerifyResult";
 import type { CreatedSession, PollBody } from "@/lib/presentation/session-handler";
 import type { SessionOutcome } from "@/lib/presentation/session-store";
-import { DEMO_VERIFIERS } from "@/lib/presentation/verifiers";
+import { LISTED_VERIFIERS } from "@/lib/presentation/verifiers";
 import { readJson } from "@/lib/slips/check";
 import { needsSecondApproval, parseMonthClaim } from "@/lib/slips/income";
 
@@ -35,11 +35,11 @@ type View =
   | { kind: "expired"; session: CreatedSession };
 
 export default function VerifyPage() {
-  const [verifierId, setVerifierId] = useState(DEMO_VERIFIERS[0].id);
+  const [verifierId, setVerifierId] = useState(LISTED_VERIFIERS[0].id);
   const [view, setView] = useState<View>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const verifier = DEMO_VERIFIERS.find((v) => v.id === verifierId)!;
+  const verifier = LISTED_VERIFIERS.find((v) => v.id === verifierId)!;
   const pollRef = useRef(0); // bumps to cancel an older poll loop
 
   const start = useCallback(async () => {
@@ -119,7 +119,7 @@ export default function VerifyPage() {
             setView({ kind: "idle" });
           }}
         >
-          {DEMO_VERIFIERS.map((v) => (
+          {LISTED_VERIFIERS.map((v) => (
             <option key={v.id} value={v.id}>
               {v.name}
             </option>

@@ -4,6 +4,7 @@
 // POST the presentation; verified in order by presentation/verify.ts. Single use.
 // Never cached (no-store here; public/sw.js skips /v/ too).
 import { NextResponse, type NextRequest } from "next/server";
+import { fraudGlobals } from "@/lib/fraud/server";
 import { clientKey } from "@/lib/http/client-key";
 import { readBodyCapped } from "@/lib/http/read-body";
 import { issuerPublicInfo } from "@/lib/issuer/keys";
@@ -50,6 +51,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     // Status list: whole list (the payload /api/status-list/{id} serves), decompressed, bit
     // checked; 5 s timeout. Any failure fails closed as "revoked".
     isRevoked: issuerGlobals().isRevoked,
+    // Fraud log: one fingerprinted event per slip, scored; the summary goes to the verifier's poll.
+    fraud: fraudGlobals().record,
   });
   return NextResponse.json(res.body, { status: res.status, headers: NO_STORE });
 }

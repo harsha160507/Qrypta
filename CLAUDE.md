@@ -16,8 +16,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 3 Wallet | **Done** (2026-12-13) | 200 tests; phone-checked on Android Chrome: passkey/PRF unlock, installed PWA, PIN, auto-lock |
 | 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; phone-checked: camera scan over the tunnel, laptop QR → phone share → green with only 2 facts, replay refused |
 | 5 Revocation and income slip | **Done** (2026-12-14) | 400 tests; migration 002 applied; phone-checked: bands-only share, approval tap for amounts, incomplete warning, refresh, superseded slip red, revoke red |
-| 6 Fraud layer | Next | Rules engine can be built any time on synthetic events |
-| 7 Upgrade without KYC | Todo | |
+| 6 Fraud layer | **Done** (2026-12-14) | 474 tests; migration 003 **not applied yet**; stacking script + revoked replay checked live with `FRAUD_LOG=memory`; not phone-checked |
+| 7 Upgrade without KYC | Next | |
 | 8 Deploy and quantum-safe transport | Todo | |
 | 9 Demo polish and rehearsal | Todo | |
 
@@ -82,6 +82,18 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - Optional facts: `RequestedSlip.optional`, ≤ 32 names per slip; required must all be there, nothing outside required ∪ optional. Session optional cannot be promoted to required. Lender `quickcash-lending`: base facts required, 12 bands + 12 amounts optional.
 - Wallet: amounts gated by "Approve sharing exact amounts" (`presentation/selection.ts`), version select, income get/refresh buttons, superseded slip kept with Remove (demo step 6), status-list check on unlock / back in view / after a share; revoked slips count as missing. Verifier: status row pass/FAIL, `IncomeChart` with an "Incomplete: N months not shared" warning. `/issuer`: revoke per slip.
 - 400 tests (+125: phase5, phase5-adversarial, phase5-review). Live read of `GET /api/status-list/1` parses the real bytea.
+
+### What phase 6 delivered
+- Migration `003_fraud.sql` (**not applied yet**; until it is, the Supabase fraud log fails: verdicts are unchanged, the verifier sees "Fraud log unavailable"): `verification_events.issued_at`, `fraud_alerts.event_id` (FK, `on delete cascade`) + `severity`, time indexes.
+- `fraud/rules.ts` `scoreEvent(event, history)` → `{score, hits[{rule, name, score, detail}], alert (≥ 70), severity none|low|high|critical (≥ 80 or block), block (revoked replay)}`. Pure; history may include the event itself (skipped by `id`). Windows use |t − h.timestamp|: rows stamped slightly later still count, because concurrent events are stamped before insert and land in any order (the one that reads last sees them all). Rules: stacking = distinct `lending` verifier ids in 60 min incl. this one, only when this event is a lender (5 → +40, 15 → +80, not added); revoked replay = `result revoked` → +100; travel = known cities (`fraud/geo.ts`, 14 Indian cities, haversine) > 300 km in 30 min, score by the **weaker** source of the pair (ip +10, gps/site +30), max one hit; masking = `viaVpn` +15; burst = ≥ 3 distinct verifiers between `issuedAt` and +10 min; probing = ≥ 3 of `failed_seal | bad_holder_proof | bad_disclosure` in 60 min, this one included. `EventResult` adds `bad_holder_proof`, `bad_disclosure`, `rejected` (failed on another slip), `error`.
+- `fraud/fingerprint.ts`: `slipFingerprint(slipId, keyBytes)` = base64url HMAC-SHA-256 (43 chars); `parseFingerprintKey` (base64url ≥ 32 bytes). Key read only in `fraud/server.ts` (server-only); no issuer module imports fraud code.
+- `fraud/log.ts`: `FraudStore` + `memoryFraudStore()`, `recordEvent` (insert first, then load 60 min history, score, alert row if ≥ 70; retention sweep ≤ once an hour), `summarize`. `log-store.ts` Supabase version (server-only); `retention.ts` 30-day delete (alerts, then events). `recorder.ts` `createFraudRecorder` → `FraudSummary` `{status:"ok", ...}` or `{status:"unavailable"}` on any error or after 4 s. `fraud/server.ts` `fraudGlobals()` (Supabase; `FRAUD_LOG=memory` = in-process log), `configureFraudBackend()` for tests.
+- `/v/` POST: after every well-formed presentation (any verdict), one event per slip via `deps.fraud` before `complete()`. `slipOutcomes`: `verifyPresentation` now returns `failedSlip` (slip-specific failures) and `statusUnavailable`; the failing slip gets the verdict, its partners `rejected`; holder-proof failures blame all; unreadable status list → `error` (never `revoked`). Slip ids recomputed from the sent body even when the seal fails (a stripped/corrupted seal keeps the real id; a changed byte makes a new one). `issuedAt` only for slips whose seal verified. Summary stored in the session outcome (`outcome.fraud`, verifier poll only); the wallet response is unchanged.
+- Verifiers: `site` city (in-person demo platforms = Pune, `verifier_site`; lenders online = no location), `hidden` mock lenders `mocklender-01..15` (lending, ask `IdentityVerified.identityVerified`), `LISTED_VERIFIERS` for /verify. No IP geolocation or VPN detection in-app (only via the external route).
+- `POST /api/fraud/events` (external members): unset or < 32 chars `FRAUD_MEMBER_TOKEN` = 503 → 429 (600/10 min/IP, counted **before** the token check so guesses are throttled) → 401 (`Authorization: Bearer <token>`) → 415 → 413 (2 KiB) → 400 (strict: unknown keys, 43-char fingerprint, known city only, `issuedAt` ≤ now + 5 min) → 201 score. Server clock only. `GET /api/fraud/alerts`: 50 newest alerts (hits + the raising log row) and 50 newest rows, fingerprints cut to 12 chars, no auth (demo; pseudonymous), 600/10 min/IP.
+- UI: `/operator` polls every 3 s (`AlertList`: alert cards, log row, recent rows). `VerifyResult`: red fraud banner above the verdict on alert, small note otherwise, amber "unavailable".
+- `npm run demo:stacking [-- <url>]`: bank login → fresh IdentityVerified slip (Node holder keys) → 15 lender sessions → prints the newest alert raised during this run (live: critical, 100 = stacking 80 + burst 20, 1.3 s). `npm run fraud:cleanup [-- --days N]` (tsx `--env-file=.env.local`).
+- 435 tests (+35 in `tests/phase6.test.ts`).
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -191,12 +203,13 @@ src/lib/presentation/        build.ts (wallet), verify.ts (verifier), message.ts
 src/lib/http/                read-body.ts, rate-limit.ts, client-key.ts, bank-route.ts (server-only)
 src/lib/wallet/              crypto.ts, storage.ts, keys.ts, passkey.ts, vault.ts (browser APIs; no server imports)
 src/lib/bank/                session.ts, session-server.ts (server-only), demo-login.ts
-src/lib/fraud/               fingerprint.ts, rules.ts
+src/lib/fraud/               rules.ts, geo.ts, fingerprint.ts, log.ts (store iface, memory, recordEvent), log-store.ts (Supabase, server-only),
+                             retention.ts, recorder.ts (verifier side), handlers.ts (routes), server.ts (globals, key; server-only)
 src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
 src/lib/issuer/keys.ts       issuer secret keys, server-only; mock-workers.ts, mock-transactions.ts (server-only)
 src/components/              RequestQr, QrScanner, SlipCard, DisclosurePicker, VerifyResult, IncomeChart, AlertList
-supabase/migrations/         001 schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts); 002 revocation
-scripts/                     generate-issuer-keys.ts, demo-stacking.ts, make-icons.mjs
+supabase/migrations/         001 schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts); 002 revocation; 003 fraud
+scripts/                     generate-issuer-keys.ts, demo-stacking.ts, fraud-cleanup.ts, make-icons.mjs
 tests/                       Vitest
 ```
 
@@ -225,7 +238,15 @@ tests/                       Vitest
 - Chrome Safe Browsing flags `*.trycloudflare.com` wallet pages as "Dangerous site" (likely the bank login form with a prefilled password). A flagged page cannot use WebAuthn (error says "TLS certificate errors") or install as a PWA. Testing workaround: Safe Browsing → No protection, then back to Standard. Decided: keep the bank login form as it is (do not replace it with a one-tap button); phase 8's stable host is the planned fix, and demo phones may need the workaround.
 - `http/client-key.ts` trusts `X-Forwarded-For` when `cf-connecting-ip` is absent (spoofable rate limits off Cloudflare); phase 8: trust it only behind a known proxy.
 - Presentation sessions live in server memory: restarting `next dev`/`next start` drops open QRs (the /verify page then shows "expired"; create a new one). Hot reload keeps them (`globalThis`).
-- Phase 6: post the fraud event from `handlePresent` using `verifyPresentation`'s `slipIds`; `VerificationEvent.result` in fraud/rules.ts still lacks `bad_holder_proof` / `bad_disclosure`.
+- Apply `supabase/migrations/003_fraud.sql` (safe to re-run) before relying on the Supabase fraud log; until then run with `FRAUD_LOG=memory` (log lost on restart).
+- `demo:stacking` makes 15 sessions + 15 presentations from one address: the 30/10 min limits allow two runs per 10 min (restart the server to reset). Each run issues a new slip, so runs do not add up.
+- Every event that scores ≥ 70 writes its own alert row: after a stacking run, each further lender share in the hour adds another critical alert (expect repeats on `/operator` across rehearsals).
+- Each `demo:stacking` run uses 15 of the 30 session creations and 15 of the 30 presentations per 10 min per address, plus 1 of Ravi's 10 `/api/issue` calls: more than one run per 10 min, or a run plus wallet/verify steps, can hit 429.
+- Revoked replay fires only if the earlier checks pass (fixed order): a revoked slip that is also expired logs `expired`; one shown without its holder key logs `bad_holder_proof`.
+- External members can claim any `verifierId` and category with the one shared token (demo limitation; README). This one process holds both the issuer keys and `FRAUD_FINGERPRINT_KEY` (it plays issuer and verifiers); the code boundary holds, the deployment does not separate them.
+- The fraud score goes to the verifier only (poll outcome / `/operator`), never in the `/v/` response to the wallet.
+- `GET /api/fraud/alerts` and `/operator` have no login (demo; rows are pseudonymous). Phase 8: put them behind an operator token if exposed.
+- Route tests that hit `/v/` without `configureFraudBackend(memoryFraudStore())` get `fraud: {status: "unavailable"}` (no key / no Supabase in tests); the verdict is unaffected.
 - The verifier must never trust echoed `sessionId`/`nonce`/`verifierId` or a sent slip id: verify.ts compares the echoes and signs-checks a message rebuilt from the session record.
 - Route tests that hit `/v/` or the status list call `configureIssuerBackend(memoryIssuerStore())` first, or the status check goes to Supabase and fails closed as `revoked`.
 - Rows issued before migration 002 have `worker_ref = null` (and no `covers_through`): they still verify, but no worker can revoke or refresh them (404). After applying 002, delete the wallet and get slips again.
@@ -248,7 +269,8 @@ Commits go directly to `main` on https://github.com/harsha160507/Qrypta, authore
 - `npm test`: Vitest
 - `npm run build` / `npm start`: production build and server
 - `npm run keys:issuer`: generate issuer keys (phase 1)
-- `npm run demo:stacking`: loan-stacking demo (phase 6)
+- `npm run demo:stacking [-- <base url>]`: loan-stacking demo against a running server (phase 6)
+- `npm run fraud:cleanup`: delete fraud log rows older than 30 days
 - `node scripts/make-icons.mjs`: regenerate placeholder PWA icons
 
 ## Checks

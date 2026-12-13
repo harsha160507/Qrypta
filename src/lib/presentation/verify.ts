@@ -7,7 +7,7 @@
 //      session, and both holder signatures must verify against `sub`        -> bad_holder_proof
 //   4. status-list bit via the `isRevoked` hook (omitted = not checked; a throw or
 //      timeout fails closed)                                                 -> revoked
-// Phase 6 posts a fraud event after this, using the recomputed `slipIds`.
+// session-handler.ts then posts one fraud event per slip, using the recomputed `slipIds`.
 // Pure apart from the optional hook: safe for client and server, no secret keys involved.
 import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
@@ -54,8 +54,16 @@ export interface VerifyOutcome {
   checks: CheckRow[];
   /** Only when result is "valid": the required facts plus any optional ones the holder chose. */
   claims: DisclosedClaims;
-  /** Slip ids recomputed from the bodies (phase 6 fingerprints these). */
+  /** Slip ids recomputed from the bodies (the fraud log fingerprints these). */
   slipIds: string[];
+  /**
+   * Index of the slip the failure belongs to, for failures that are about one slip (its seal,
+   * a disclosure, expiry, revocation). Absent for presentation-wide failures (holder proof,
+   * missing slips) and on success. The fraud log blames only this slip.
+   */
+  failedSlip?: number;
+  /** "revoked" because the status list could not be read (fails closed), not because a bit is set. */
+  statusUnavailable?: true;
 }
 
 export async function verifyPresentation(p: Presentation, ctx: VerifyContext): Promise<VerifyOutcome> {
@@ -64,19 +72,19 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
     checks.find((c) => c.id === id)!.ok = ok;
   };
   const slipIds = p.slips.map((s) => slipIdFromBody(s.body));
-  const fail = (result: VerifyResult, id: CheckId, detail: string): VerifyOutcome => {
+  const fail = (result: VerifyResult, id: CheckId, detail: string, slip?: number, extra: Partial<VerifyOutcome> = {}): VerifyOutcome => {
     mark(id, false);
-    return { result, detail, checks, claims: {}, slipIds };
+    return { result, detail, checks, claims: {}, slipIds, ...(slip === undefined ? {} : { failedSlip: slip }), ...extra };
   };
   const label = (i: number) => `slip ${i + 1} (${p.slips[i].body.type})`;
 
   // 1. Both issuer seals, over the canonical body as received.
   for (let i = 0; i < p.slips.length; i++) {
     const { body, seal } = p.slips[i];
-    if (body.iss !== ctx.issuer.issuer) return fail("failed_seal", "issuer_seals", `${label(i)}: unknown issuer`);
-    if (body.alg !== HYBRID_ALG) return fail("failed_seal", "issuer_seals", `${label(i)}: not double-sealed (${body.alg})`);
+    if (body.iss !== ctx.issuer.issuer) return fail("failed_seal", "issuer_seals", `${label(i)}: unknown issuer`, i);
+    if (body.alg !== HYBRID_ALG) return fail("failed_seal", "issuer_seals", `${label(i)}: not double-sealed (${body.alg})`, i);
     if (!hybridVerify(utf8(canonicalize(body)), seal, ctx.issuer.keys)) {
-      return fail("failed_seal", "issuer_seals", `${label(i)}: issuer seal does not verify (both Ed25519 and ML-DSA-65 must pass)`);
+      return fail("failed_seal", "issuer_seals", `${label(i)}: issuer seal does not verify (both Ed25519 and ML-DSA-65 must pass)`, i);
     }
   }
   mark("issuer_seals", true);
@@ -87,25 +95,25 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
   for (let i = 0; i < p.slips.length; i++) {
     const { body, disclosures } = p.slips[i];
     const want = ctx.required.find((r) => r.type === body.type);
-    if (!want) return fail("bad_disclosure", "disclosures", `${label(i)}: this slip type was not requested`);
-    if (seenTypes.has(body.type)) return fail("bad_disclosure", "disclosures", `${label(i)}: slip type sent twice`);
+    if (!want) return fail("bad_disclosure", "disclosures", `${label(i)}: this slip type was not requested`, i);
+    if (seenTypes.has(body.type)) return fail("bad_disclosure", "disclosures", `${label(i)}: slip type sent twice`, i);
     seenTypes.add(body.type);
     if (new Set(disclosures.map(hashDisclosure)).size !== disclosures.length) {
-      return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure is repeated`);
+      return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure is repeated`, i);
     }
     const allowed = new Set([...want.claims, ...(want.optional ?? [])]);
     const facts = new Map<string, unknown>(); // a Map: claim names like "__proto__" stay plain data
     for (const d of disclosures) {
       const decoded = verifyDisclosure(d, body._sd);
-      if (!decoded) return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure does not match the sealed hashes`);
+      if (!decoded) return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure does not match the sealed hashes`, i);
       const [, name, value] = decoded;
-      if (facts.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: fact "${name.slice(0, 64)}" disclosed twice`);
+      if (facts.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: fact "${name.slice(0, 64)}" disclosed twice`, i);
       // Policy: unrequested facts are refused, not silently ignored (share only what was asked).
-      if (!allowed.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: unrequested fact "${name.slice(0, 64)}" disclosed`);
+      if (!allowed.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: unrequested fact "${name.slice(0, 64)}" disclosed`, i);
       facts.set(name, value);
     }
     const missing = want.claims.filter((c) => !facts.has(c));
-    if (missing.length) return fail("bad_disclosure", "disclosures", `${label(i)}: requested fact(s) missing: ${missing.join(", ")}`);
+    if (missing.length) return fail("bad_disclosure", "disclosures", `${label(i)}: requested fact(s) missing: ${missing.join(", ")}`, i);
     // Object.fromEntries defines own properties, so a "__proto__" name cannot change the prototype.
     claims[body.type] = Object.fromEntries(facts);
   }
@@ -116,7 +124,7 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
   // 3a. Expiry.
   const nowMs = (ctx.now ?? new Date()).getTime();
   for (let i = 0; i < p.slips.length; i++) {
-    if (p.slips[i].body.exp * 1000 <= nowMs) return fail("expired", "expiry", `${label(i)}: expired`);
+    if (p.slips[i].body.exp * 1000 <= nowMs) return fail("expired", "expiry", `${label(i)}: expired`, i);
   }
   mark("expiry", true);
 
@@ -143,9 +151,9 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
       try {
         revoked = (await ctx.isRevoked(p.slips[i].body.status)) !== false;
       } catch {
-        return fail("revoked", "status", `${label(i)}: status could not be checked (fails closed)`);
+        return fail("revoked", "status", `${label(i)}: status could not be checked (fails closed)`, i, { statusUnavailable: true });
       }
-      if (revoked) return fail("revoked", "status", `${label(i)}: revoked by the issuer`);
+      if (revoked) return fail("revoked", "status", `${label(i)}: revoked by the issuer`, i);
     }
     mark("status", true);
   }

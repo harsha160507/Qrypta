@@ -13,7 +13,8 @@
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
     "test": "vitest run",
     "keys:issuer": "tsx scripts/generate-issuer-keys.ts",
-    "demo:stacking": "tsx scripts/demo-stacking.ts"
+    "demo:stacking": "tsx scripts/demo-stacking.ts",
+    "fraud:cleanup": "tsx --env-file=.env.local scripts/fraud-cleanup.ts"
   },
   "dependencies": {
     "@noble/curves": "^2.5.0",

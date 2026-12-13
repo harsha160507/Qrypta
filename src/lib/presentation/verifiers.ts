@@ -18,12 +18,23 @@ export interface DemoVerifier {
   category: VerifierCategory;
   /** What this verifier asks for by default (the /verify page preset). */
   request: RequestedSlip[];
+  /**
+   * Registered site city for in-person checks (fraud log geoHint, source "verifier_site").
+   * Online-only verifiers have none: they send no location at all.
+   */
+  site?: string;
+  /** Not offered on the /verify page (the stacking demo's mock lenders). */
+  hidden?: true;
 }
+
+/** The stacking demo's online lenders (critical loan stacking needs 15 distinct ones). */
+export const MOCK_LENDER_COUNT = 15;
 
 export const DEMO_VERIFIERS: readonly DemoVerifier[] = [
   {
     // Demo step 2: a delivery app asks for exactly two facts.
     id: "swiftdrop-delivery",
+    site: "Pune",
     name: "SwiftDrop (delivery app)",
     category: "delivery",
     request: [
@@ -33,6 +44,7 @@ export const DEMO_VERIFIERS: readonly DemoVerifier[] = [
   },
   {
     id: "cityride-rides",
+    site: "Pune",
     name: "CityRide (ride hailing)",
     category: "ride_hailing",
     request: [
@@ -52,6 +64,7 @@ export const DEMO_VERIFIERS: readonly DemoVerifier[] = [
   },
   {
     id: "homefix-services",
+    site: "Pune",
     name: "HomeFix (home services)",
     category: "home_services",
     request: [
@@ -59,7 +72,29 @@ export const DEMO_VERIFIERS: readonly DemoVerifier[] = [
       { type: "BankAccountVerified", claims: ["accountVerified"] },
     ],
   },
+  ...mockLenders(),
 ];
+
+/** Verifiers the /verify page offers (the mock lenders are for scripts/demo-stacking.ts). */
+export const LISTED_VERIFIERS: readonly DemoVerifier[] = DEMO_VERIFIERS.filter((v) => !v.hidden);
+
+/**
+ * Demo step 0: fifteen online lending apps that each ask only "identity verified". One stolen
+ * slip shown at all of them within the hour is loan stacking (critical at 15). Online, so no
+ * site location.
+ */
+function mockLenders(): DemoVerifier[] {
+  return Array.from({ length: MOCK_LENDER_COUNT }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return {
+      id: `mocklender-${n}`,
+      name: `Mock lender ${n} (demo)`,
+      category: "lending" as const,
+      hidden: true as const,
+      request: [{ type: "IdentityVerified" as const, claims: ["identityVerified"] }],
+    };
+  });
+}
 
 export function getVerifier(id: unknown): DemoVerifier | undefined {
   return typeof id === "string" ? DEMO_VERIFIERS.find((v) => v.id === id) : undefined;

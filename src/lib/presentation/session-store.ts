@@ -9,6 +9,7 @@
 //   reached, then the whole record is dropped. Expired records are kept as tombstones for
 //   the same time, so the verifier's poll can say "expired" rather than "not found".
 import { toB64u } from "@/lib/crypto/encoding";
+import type { FraudSummary } from "@/lib/fraud/log";
 import type { RequestedSlip, VerifyResult } from "@/lib/types/slip";
 import type { CheckRow, DisclosedClaims } from "./verify";
 import type { DemoVerifier } from "./verifiers";
@@ -22,6 +23,8 @@ export interface SessionOutcome {
   checks: CheckRow[];
   /** Only for a valid presentation: exactly the requested facts. */
   claims: DisclosedClaims;
+  /** Fraud-log score for this verification (absent when no fraud log is wired in). */
+  fraud?: FraudSummary;
 }
 
 export interface VerifierSession {
