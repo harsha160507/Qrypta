@@ -32,14 +32,7 @@ export function clearSessionCookie(res: NextResponse, req: NextRequest): void {
   res.cookies.set(SESSION_COOKIE, "", { ...cookieOptions(req), maxAge: 0 });
 }
 
-/** Best-effort client address for rate limiting (headers set by the tunnel or Caddy; spoofable without one). */
-export function clientKey(req: NextRequest): string {
-  return (
-    req.headers.get("cf-connecting-ip")?.trim() ||
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "local"
-  );
-}
+export { clientKey } from "@/lib/http/client-key";
 
 /** Login attempts per client address: 30 per 10 minutes (successes count too). */
 export const loginLimiter = createRateLimiter({ limit: 30, windowMs: 10 * 60_000 });

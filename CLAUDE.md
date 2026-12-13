@@ -14,8 +14,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 1 Crypto core | **Done** (2026-12-13) | 33 tests; see below |
 | 2 Issuance | **Done** (2026-12-13) | 121 tests; see below |
 | 3 Wallet | **Done** (2026-12-13) | 200 tests; still to check on the demo phone: passkey/PRF, installed PWA, IndexedDB in DevTools |
-| 4 Presentation and verification | Next | Unlocks demo step 2 |
-| 5 Revocation and income slip | Todo | |
+| 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; still to check on the demo phone: camera scan over the tunnel, laptop QR → phone share → green |
+| 5 Revocation and income slip | Next | |
 | 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
 | 7 Upgrade without KYC | Todo | |
 | 8 Deploy and quantum-safe transport | Todo | |
@@ -59,6 +59,17 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `/wallet`: setup → locked → unlocked (SlipCards, "Bank login & get slips" fetches only missing types, checks each slip before saving, lock, add/remove passkey, delete wallet; locked screen has "Forgot PIN: delete wallet"). Unlock wipes keys if any record fails to decrypt. Auto-lock after 2 min hidden.
 - PWA: manifest `id`, icons 192/512; `sw.js` v2 registered in production only (scope `/wallet`; dev unregisters): navigations network-first, `/_next/static/` and `/icons/` cache-first, `/api/` and `/v/` never cached.
 - New env `SESSION_SECRET` (base64url ≥ 32 bytes).
+
+### What phase 4 delivered
+- Types (`types/slip.ts`): `RequestedSlip {type, claims}`, `PresentationRequest`, `SlipPresentation {body, seal, disclosures}`, `Presentation {v:1, sessionId, nonce, verifierId, slips[], holderProof: Seal}`. **One** hybrid holder proof covers all slips (demo request = 2 slips); all slips must share one `sub`.
+- Holder proof bytes (`presentation/message.ts`): `utf8(canonicalize({ctx:"qrypta-presentation/v1", sessionId, nonce, verifierId, slips:[{id: slipId, disclosures:[sha256 hashes, presented order]}]}))`, signed by both holder keys (`HolderSigner.sign`). `ctx` = domain separation (phase 7 reissue must use its own ctx). Verifier rebuilds it from its **session record**, never from echoed fields.
+- `presentation/verify.ts` `verifyPresentation(p, ctx)` → `{result, detail, checks[5], claims, slipIds}`, stops at the first failure: issuer seals (also `iss` match, `alg` hybrid) → `failed_seal`; disclosures in `_sd`, no repeats, **exactly** the requested slips and facts (extras rejected, not ignored; missing fails) → `bad_disclosure`; `exp` → `expired`; echoed session/nonce/verifier + one shared hybrid `sub` + both holder sigs → `bad_holder_proof`; status via optional `isRevoked(ref)` hook (omitted = `status` row `null`, shown "phase 5", never faked; a throw fails closed as `revoked`). Claims only returned when valid. `slipIds` recomputed for phase 6, not stored.
+- `presentation/request.ts`: strict parsers `parseRequired`, `parsePresentation` (rebuilds bodies, unknown keys = 400, a missing seal half parses so it fails as a verdict), `parsePresentationRequest` (wallet side). Caps: 4 slip types, 16 claims each, presentation 64 KiB (2 slips ≈ 20 KB), session body 4 KiB.
+- Demo verifiers (`presentation/verifiers.ts`): `swiftdrop-delivery` (AgeOver18.ageOver18 + DrivingLicenceValid.licenceValid), `cityride-rides`, `homefix-services`. Session body `{verifierId, required}`; verifier must be in the list, category comes from the list, and `required` must be a subset of that verifier's own list (else 400), so a verifier's name cannot be borrowed to ask for other facts.
+- Sessions (`session-store.ts`, live one on `globalThis` in `session-server.ts`): **in memory only** (demo limitation: lost on restart, one process; no DB table). Ids 16 random bytes, nonce 32, poll token 32. Pending 5 min; single use (`claim()` is synchronous: a well-formed POST uses the session whatever the verdict; malformed 400 and issuer-key 500 do not); outcome (with facts) dropped 5 min after completion, expired tombstones too. Max 500 live sessions (503); when full, finished and expired records are evicted first.
+- Handlers (`session-handler.ts`, deps injected) + routes: `POST /api/sessions` (201 `{sessionId, pollToken, path, verifier, required, expiresAt}`), `GET /api/sessions/[sessionId]` (needs `X-Poll-Token`; pending/verifying/done+outcome/expired), `GET /v/[id]` (request JSON; 404/409 used/410 expired; a browser `Accept: text/html` gets 303 → `/wallet?request=/v/{id}`, so a phone camera app opening the QR lands in the wallet), `POST /v/[id]` (415 unless JSON, 413, 400, 404/409/410, else 200 `{result, detail}`). All `no-store`. Rate limits per client address (`http/client-key.ts`, moved from bank): create 30/10 min, present 30/10 min, reads+polls 1,200/10 min.
+- UI: `RequestQr` (`qrcode`, URL only + copy), `QrScanner` (`html5-qrcode` `Html5Qrcode`, `useBarCodeDetectorIfSupported` = native BarcodeDetector else bundled ZXing; dynamic import; StrictMode-safe), `DisclosurePicker` (requested facts preselected, nothing else selectable, "N other facts stay on your phone"), `VerifyResult` (green/red, per-check pass/FAIL/not run/phase 5, facts only when valid). `/verify`: pick platform, create QR, poll 1.5 s, "Same device? Open in wallet" link. `/wallet`: "Scan to share" (`ShareFlow.tsx`: scan or paste link → GET → pick → sign → POST → verdict); `?request=` handled after unlock and stripped from the address bar. Wallet accepts **same-origin** `/v/{22-char id}` links only.
+- No new deps (`qrcode` ^1.5.4, `html5-qrcode` ^2.3.9 already there). Verified: 275 tests; `next start` + script: bank login → real `/api/issue` → session → presentation 19.8 KB → valid, replay 409, poll shows only the 2 facts.
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -154,7 +165,7 @@ Alert when score ≥ 70 (`ALERT_THRESHOLD`): red on verifier screen and `/operat
 src/app/{issuer,wallet,verify,operator}/page.tsx   screens
 src/app/api/issue | revoke | status-list/[listId] | issuer/keys
 src/app/api/reissue | reissue/challenge | income/refresh
-src/app/api/sessions | fraud/events | fraud/alerts | health
+src/app/api/sessions | sessions/[sessionId] (verifier poll) | fraud/events | fraud/alerts | health
 src/app/api/bank/login | logout | session          mock bank login (session cookie for /api/issue)
 src/app/v/[sessionId]/route.ts                      wallet ↔ verifier session (GET request, POST presentation)
 src/lib/types/slip.ts        shared types (single source of truth)
@@ -162,7 +173,9 @@ src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal)
 src/lib/sd/disclosure.ts     salted-hash disclosures
 src/lib/status-list/         bitstring revocation
 src/lib/slips/               issue.ts, income.ts, check.ts (client-side slip checks)
-src/lib/presentation/        build.ts (wallet), verify.ts (verifier)
+src/lib/presentation/        build.ts (wallet), verify.ts (verifier), message.ts (holder-proof bytes), request.ts (parsers),
+                             verifiers.ts (demo platforms), session-store.ts, session-handler.ts, session-server.ts (server-only)
+src/lib/http/                read-body.ts, rate-limit.ts, client-key.ts
 src/lib/wallet/              crypto.ts, storage.ts, keys.ts, passkey.ts, vault.ts (browser APIs; no server imports)
 src/lib/bank/                session.ts, session-server.ts (server-only), demo-login.ts
 src/lib/fraud/               fingerprint.ts, rules.ts
@@ -195,6 +208,12 @@ tests/                       Vitest
 - `WebAuthn create/get` need a fresh user gesture on iOS Safari: start the passkey call first in a click handler, before PBKDF2 or fetches.
 - Bank session tokens are stateless: logout clears the cookie only; a copied token stays valid until `exp` (15 min).
 - `qrypta.localhost` in the Caddyfile is not reachable from a phone; fix in phase 8.
+- Open `/verify` on the **same tunnel host** as the phone's wallet: a QR built on `localhost` is unreachable from the phone (the page warns). A camera app opening the QR in a browser without the wallet (e.g. iOS Safari vs the installed PWA) only shows a hint: scan from inside the wallet.
+- `http/client-key.ts` trusts `X-Forwarded-For` when `cf-connecting-ip` is absent (spoofable rate limits off Cloudflare); phase 8: trust it only behind a known proxy.
+- Presentation sessions live in server memory: restarting `next dev`/`next start` drops open QRs (the /verify page then shows "expired"; create a new one). Hot reload keeps them (`globalThis`).
+- Phase 5: pass `isRevoked` to `handlePresent` in `src/app/v/[sessionId]/route.ts` (status-list download + bit check, wrapped in a timeout such as `AbortSignal.timeout(5000)` or the session hangs in `verifying`); a throw already fails closed. Phase 6: post the fraud event from `handlePresent` using `verifyPresentation`'s `slipIds`; `VerificationEvent.result` in fraud/rules.ts still lacks `bad_holder_proof` / `bad_disclosure`.
+- The verifier must never trust echoed `sessionId`/`nonce`/`verifierId` or a sent slip id: verify.ts compares the echoes and signs-checks a message rebuilt from the session record.
+- Route tests that hit `/v/` set `ISSUER_ID` / `ISSUER_*_SK` in `beforeAll` (vitest isolates modules per file, so `issuerKeys()`'s cache starts empty).
 - Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo; phase 8 needs a stable host.
 - With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.
 

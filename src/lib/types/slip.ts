@@ -51,11 +51,44 @@ export interface Slip {
   disclosures: string[]; // encoded disclosures held by the wallet
 }
 
-export interface Presentation {
+/** One slip type a verifier asks for, and exactly which of its claims (disclosure names). */
+export interface RequestedSlip {
+  type: ClaimType;
+  claims: string[];
+}
+
+/** What GET /v/{sessionId} returns to the wallet. Nothing personal: the request only. */
+export interface PresentationRequest {
+  v: 1;
+  sessionId: string;
+  nonce: string; // base64url, 32 random bytes, single use
+  verifierId: string;
+  verifierName: string;
+  verifierCategory: string;
+  required: RequestedSlip[];
+  expiresAt: number; // ms since epoch
+}
+
+/** One slip as presented: the signed body, both issuer seals, only the chosen disclosures. */
+export interface SlipPresentation {
   body: SlipBody;
   seal: Seal;
-  disclosures: string[]; // only the chosen ones
-  holderProof: { nonce: string; verifierId: string; sig: Seal };
+  disclosures: string[];
+}
+
+/**
+ * What the wallet POSTs to /v/{sessionId}. One hybrid holder proof covers every slip
+ * (all slips must share the same `sub`); its exact bytes are in presentation/message.ts.
+ * The verifier rebuilds that message from its own session record, so the echoed
+ * sessionId/nonce/verifierId are only compared, never trusted.
+ */
+export interface Presentation {
+  v: 1;
+  sessionId: string;
+  nonce: string;
+  verifierId: string;
+  slips: SlipPresentation[];
+  holderProof: Seal;
 }
 
 export type VerifyResult = "valid" | "failed_seal" | "revoked" | "expired" | "bad_holder_proof" | "bad_disclosure";

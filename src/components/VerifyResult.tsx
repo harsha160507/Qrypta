@@ -1,6 +1,83 @@
 "use client";
 
-// Red/green result with which check passed or failed.
-export default function VerifyResult(_props: Record<string, unknown>) {
-  return <div>TODO: VerifyResult</div>;
+// Red/green result: which checks passed, which one failed, and only the disclosed facts.
+import { SLIP_LABELS } from "@/components/SlipCard";
+import type { SessionOutcome } from "@/lib/presentation/session-store";
+import { CHECK_ORDER, type CheckId } from "@/lib/presentation/verify";
+import type { ClaimType } from "@/lib/types/slip";
+
+const CHECK_LABELS: Record<CheckId, string> = {
+  issuer_seals: "Issuer seals: Ed25519 + ML-DSA-65",
+  disclosures: "Facts match the sealed hashes, exactly as requested",
+  expiry: "Not expired",
+  holder_proof: "Holder proof: this session's nonce, both holder signatures",
+  status: "Not revoked (status list)",
+};
+
+const RESULT_TEXT: Record<SessionOutcome["result"], string> = {
+  valid: "Verified",
+  failed_seal: "Rejected: issuer seal failed",
+  bad_disclosure: "Rejected: facts do not match the request or the seal",
+  expired: "Rejected: slip expired",
+  bad_holder_proof: "Rejected: holder proof failed",
+  revoked: "Rejected: slip revoked",
+  error: "Verification error",
+};
+
+const fmt = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
+
+export default function VerifyResult({ outcome }: { outcome: SessionOutcome }) {
+  const ok = outcome.result === "valid";
+  const byId = new Map(outcome.checks.map((c) => [c.id, c.ok]));
+  return (
+    <div className={`rounded-2xl border-2 p-5 ${ok ? "border-emerald-500 bg-emerald-50" : "border-red-500 bg-red-50"}`}>
+      <div className="flex items-center gap-3">
+        <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-2xl text-white ${ok ? "bg-emerald-600" : "bg-red-600"}`}>{ok ? "✓" : "✗"}</span>
+        <div>
+          <p className={`text-xl font-semibold ${ok ? "text-emerald-900" : "text-red-900"}`}>{RESULT_TEXT[outcome.result] ?? outcome.result}</p>
+          <p className="text-sm text-neutral-700">{outcome.detail}</p>
+        </div>
+      </div>
+
+      {outcome.checks.length > 0 && (
+        <ul className="mt-4 space-y-1 text-sm">
+          {CHECK_ORDER.map((id) => {
+            const r = byId.get(id);
+            const status = r === true ? "pass" : r === false ? "fail" : id === "status" && ok ? "later" : "skip";
+            return (
+              <li key={id} className="flex items-center gap-2">
+                <span
+                  className={`inline-flex w-14 justify-center rounded-full px-2 py-0.5 text-xs font-medium ${
+                    { pass: "bg-emerald-200 text-emerald-900", fail: "bg-red-200 text-red-900", later: "bg-amber-100 text-amber-900", skip: "bg-neutral-200 text-neutral-600" }[status]
+                  }`}
+                >
+                  {{ pass: "pass", fail: "FAIL", later: "phase 5", skip: "not run" }[status]}
+                </span>
+                <span>{CHECK_LABELS[id]}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {ok && (
+        <div className="mt-4">
+          <p className="text-sm font-medium">Facts received (nothing else was sent):</p>
+          <table className="mt-1 w-full text-sm">
+            <tbody>
+              {Object.entries(outcome.claims).flatMap(([type, facts]) =>
+                Object.entries(facts ?? {}).map(([name, value]) => (
+                  <tr key={`${type}.${name}`} className="border-t border-emerald-200">
+                    <td className="py-1 pr-3 text-neutral-600">{SLIP_LABELS[type as ClaimType] ?? type}</td>
+                    <td className="py-1 pr-3 font-mono">{name}</td>
+                    <td className="break-all py-1 font-mono font-semibold">{fmt(value)}</td>
+                  </tr>
+                )),
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }

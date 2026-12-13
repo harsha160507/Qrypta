@@ -2,6 +2,7 @@
 // Worker's wallet (§7.1b): first-run setup, unlock (passkey PRF or PIN), encrypted slips.
 import { useCallback, useEffect, useRef, useState } from "react";
 import SlipCard, { keyFingerprint } from "@/components/SlipCard";
+import ShareFlow from "./ShareFlow";
 import { DEMO_BANK_LOGIN } from "@/lib/bank/demo-login";
 import { checkSlip, fetchIssuerInfo, readJson, type IssuerInfo } from "@/lib/slips/check";
 import { ISSUABLE_TYPES } from "@/lib/slips/issue-request";
@@ -48,6 +49,10 @@ export default function WalletApp() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Request link from /wallet?request=... (same-phone deep link), answered after unlock. */
+  const [pendingRequest, setPendingRequest] = useState<string | null>(null);
+  /** Open "Scan to share" panel, with the request link to open first (if any). */
+  const [share, setShare] = useState<{ initial: string | null } | null>(null);
 
   const kv = () => {
     if (!kvRef.current) throw new Error("storage not ready");
@@ -73,6 +78,16 @@ export default function WalletApp() {
       try {
         if (!window.isSecureContext) throw new Error("The wallet needs a secure (https://) page. Open it through the tunnel address.");
         if (!globalThis.crypto?.subtle) throw new Error("WebCrypto is unavailable in this browser.");
+        // Same-phone flow: /wallet?request=/v/{id}. Taken out of the address bar at once,
+        // so a reload does not answer it twice.
+        const params = new URLSearchParams(window.location.search);
+        const req = params.get("request");
+        if (req) {
+          setPendingRequest(req.slice(0, 512));
+          params.delete("request");
+          const qs = params.toString();
+          window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+        }
         kvRef.current = await browserKV();
         const m = await readMeta(kvRef.current);
         setMeta(m);
@@ -96,6 +111,7 @@ export default function WalletApp() {
     walletRef.current = null;
     setWallet(null);
     setSlips([]);
+    setShare(null);
     setPhase((p) => (p === "unlocked" ? "locked" : p));
   }, []);
 
@@ -128,6 +144,10 @@ export default function WalletApp() {
     setSlips(list);
     setMeta(await readMeta(kv()));
     setPhase("unlocked");
+    if (pendingRequest) {
+      setShare({ initial: pendingRequest });
+      setPendingRequest(null);
+    }
     fetchIssuerInfo().then(setIssuer, (e) => setError(errText(e)));
   }
 
@@ -142,6 +162,10 @@ export default function WalletApp() {
 
   return (
     <Shell>
+      {phase === "setup" && pendingRequest && (
+        <p className="mb-4 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">A platform is asking for some of your facts, but this browser has no wallet. Open the Qrypta wallet where your slips are and use Scan to share.</p>
+      )}
+
       {phase === "setup" && (
         <SetupForm
           busy={busy}
@@ -167,6 +191,10 @@ export default function WalletApp() {
             })
           }
         />
+      )}
+
+      {phase === "locked" && pendingRequest && (
+        <p className="mb-4 rounded-xl bg-sky-50 p-3 text-sm text-sky-900">A platform is asking for some of your facts. Unlock to see the request.</p>
       )}
 
       {phase === "locked" && (
@@ -207,6 +235,15 @@ export default function WalletApp() {
 
       {phase === "unlocked" && wallet && (
         <Unlocked
+          shareSlot={
+            share ? (
+              <ShareFlow wallet={wallet} slips={slips} initialRequest={share.initial} onClose={() => setShare(null)} />
+            ) : (
+              <button type="button" className={btnPrimary} disabled={!!busy} onClick={() => setShare({ initial: null })}>
+                Scan to share
+              </button>
+            )
+          }
           wallet={wallet}
           slips={slips}
           issuer={issuer}
@@ -411,6 +448,7 @@ function UnlockForm({
 }
 
 function Unlocked({
+  shareSlot,
   wallet,
   slips,
   issuer,
@@ -423,6 +461,7 @@ function Unlocked({
   onRemovePasskey,
   onReset,
 }: {
+  shareSlot: React.ReactNode;
   wallet: OpenWallet;
   slips: Slip[];
   issuer: IssuerInfo | null;
@@ -451,6 +490,8 @@ function Unlocked({
           Lock
         </button>
       </section>
+
+      {shareSlot}
 
       <section className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
         <h2 className="font-semibold">Get slips from your bank</h2>

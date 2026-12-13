@@ -1,10 +1,149 @@
-// Verifier side (§7.3): both issuer seals, disclosure hashes, exp, nonce,
-// both holder signatures, status bit. Then log a fraud event.
-import type { Presentation, VerifyResult } from "@/lib/types/slip";
+// Verifier side (§7.3). Checks run in this order and stop at the first failure:
+//   1. both issuer seals (hybridVerify against the issuer's public keys)  -> failed_seal
+//   2. every disclosure hashes into its slip's _sd, and the disclosed facts are exactly
+//      the requested ones (missing or unrequested facts / slips are refused) -> bad_disclosure
+//   3. exp -> expired; then the echoed session id, nonce and verifier id must match the
+//      session, and both holder signatures must verify against `sub`        -> bad_holder_proof
+//   4. status-list bit (phase 5: `isRevoked` hook; omitted = not checked)    -> revoked
+// Phase 6 posts a fraud event after this, using the recomputed `slipIds`.
+// Pure apart from the optional hook: safe for client and server, no secret keys involved.
+import { canonicalize } from "@/lib/crypto/canonical";
+import { utf8 } from "@/lib/crypto/encoding";
+import { hybridVerify } from "@/lib/crypto/hybrid";
+import { hashDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
+import type { IssuerInfo } from "@/lib/slips/check";
+import { slipIdFromBody } from "@/lib/slips/id";
+import { HYBRID_ALG, type ClaimType, type Presentation, type RequestedSlip, type StatusRef, type VerifyResult } from "@/lib/types/slip";
+import { presentationMessage } from "./message";
 
-export async function verifyPresentation(_p: Presentation, _expectedNonce: string, _verifierId: string): Promise<{
+export type CheckId = "issuer_seals" | "disclosures" | "expiry" | "holder_proof" | "status";
+export const CHECK_ORDER: readonly CheckId[] = ["issuer_seals", "disclosures", "expiry", "holder_proof", "status"];
+
+/** ok: true = passed, false = failed, null = not run (an earlier check failed) or not checked yet. */
+export interface CheckRow {
+  id: CheckId;
+  ok: boolean | null;
+}
+
+/** Disclosed facts, by slip type then claim name. */
+export type DisclosedClaims = Partial<Record<ClaimType, Record<string, unknown>>>;
+
+export interface VerifyContext {
+  /** From the verifier's own session record, never from the presentation. */
+  sessionId: string;
+  nonce: string;
+  verifierId: string;
+  required: RequestedSlip[];
+  /** Issuer id and public keys (server: issuerPublicInfo(); never secret keys). */
+  issuer: IssuerInfo;
+  now?: Date;
+  /**
+   * Phase 5: status-list lookup, true = revoked. Omitted = not checked yet (the status row
+   * is reported as null, never as passed). A throw fails closed as `revoked`.
+   */
+  isRevoked?: (ref: StatusRef) => Promise<boolean>;
+}
+
+export interface VerifyOutcome {
   result: VerifyResult;
-  claims: Record<string, unknown>;
-}> {
-  throw new Error("TODO");
+  /** Which check failed and why, for the verifier screen. Never contains claim values. */
+  detail: string;
+  checks: CheckRow[];
+  /** Only when result is "valid": exactly the requested facts. */
+  claims: DisclosedClaims;
+  /** Slip ids recomputed from the bodies (phase 6 fingerprints these). */
+  slipIds: string[];
+}
+
+export async function verifyPresentation(p: Presentation, ctx: VerifyContext): Promise<VerifyOutcome> {
+  const checks: CheckRow[] = CHECK_ORDER.map((id) => ({ id, ok: null }));
+  const mark = (id: CheckId, ok: boolean) => {
+    checks.find((c) => c.id === id)!.ok = ok;
+  };
+  const slipIds = p.slips.map((s) => slipIdFromBody(s.body));
+  const fail = (result: VerifyResult, id: CheckId, detail: string): VerifyOutcome => {
+    mark(id, false);
+    return { result, detail, checks, claims: {}, slipIds };
+  };
+  const label = (i: number) => `slip ${i + 1} (${p.slips[i].body.type})`;
+
+  // 1. Both issuer seals, over the canonical body as received.
+  for (let i = 0; i < p.slips.length; i++) {
+    const { body, seal } = p.slips[i];
+    if (body.iss !== ctx.issuer.issuer) return fail("failed_seal", "issuer_seals", `${label(i)}: unknown issuer`);
+    if (body.alg !== HYBRID_ALG) return fail("failed_seal", "issuer_seals", `${label(i)}: not double-sealed (${body.alg})`);
+    if (!hybridVerify(utf8(canonicalize(body)), seal, ctx.issuer.keys)) {
+      return fail("failed_seal", "issuer_seals", `${label(i)}: issuer seal does not verify (both Ed25519 and ML-DSA-65 must pass)`);
+    }
+  }
+  mark("issuer_seals", true);
+
+  // 2. Disclosures: each in _sd, no repeats, and exactly the requested facts.
+  const claims: DisclosedClaims = {};
+  const seenTypes = new Set<string>();
+  for (let i = 0; i < p.slips.length; i++) {
+    const { body, disclosures } = p.slips[i];
+    const want = ctx.required.find((r) => r.type === body.type);
+    if (!want) return fail("bad_disclosure", "disclosures", `${label(i)}: this slip type was not requested`);
+    if (seenTypes.has(body.type)) return fail("bad_disclosure", "disclosures", `${label(i)}: slip type sent twice`);
+    seenTypes.add(body.type);
+    if (new Set(disclosures.map(hashDisclosure)).size !== disclosures.length) {
+      return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure is repeated`);
+    }
+    const facts = new Map<string, unknown>(); // a Map: claim names like "__proto__" stay plain data
+    for (const d of disclosures) {
+      const decoded = verifyDisclosure(d, body._sd);
+      if (!decoded) return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure does not match the sealed hashes`);
+      const [, name, value] = decoded;
+      if (facts.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: fact "${name.slice(0, 64)}" disclosed twice`);
+      // Policy: unrequested facts are refused, not silently ignored (share only what was asked).
+      if (!want.claims.includes(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: unrequested fact "${name.slice(0, 64)}" disclosed`);
+      facts.set(name, value);
+    }
+    const missing = want.claims.filter((c) => !facts.has(c));
+    if (missing.length) return fail("bad_disclosure", "disclosures", `${label(i)}: requested fact(s) missing: ${missing.join(", ")}`);
+    claims[body.type] = Object.fromEntries(facts);
+  }
+  const missingTypes = ctx.required.filter((r) => !seenTypes.has(r.type)).map((r) => r.type);
+  if (missingTypes.length) return fail("bad_disclosure", "disclosures", `requested slip(s) missing: ${missingTypes.join(", ")}`);
+  mark("disclosures", true);
+
+  // 3a. Expiry.
+  const nowMs = (ctx.now ?? new Date()).getTime();
+  for (let i = 0; i < p.slips.length; i++) {
+    if (p.slips[i].body.exp * 1000 <= nowMs) return fail("expired", "expiry", `${label(i)}: expired`);
+  }
+  mark("expiry", true);
+
+  // 3b. Holder binding: session values, one shared holder, both holder signatures.
+  if (p.sessionId !== ctx.sessionId || p.nonce !== ctx.nonce || p.verifierId !== ctx.verifierId) {
+    return fail("bad_holder_proof", "holder_proof", "presentation was made for a different session, nonce or verifier");
+  }
+  const sub = p.slips[0].body.sub;
+  if (!sub.mldsa65) return fail("bad_holder_proof", "holder_proof", "holder key is not hybrid");
+  if (p.slips.some((s) => s.body.sub.ed25519 !== sub.ed25519 || s.body.sub.mldsa65 !== sub.mldsa65)) {
+    return fail("bad_holder_proof", "holder_proof", "slips are bound to different holders");
+  }
+  // The signed message is rebuilt from the session record, not from echoed fields.
+  const msg = presentationMessage({ sessionId: ctx.sessionId, nonce: ctx.nonce, verifierId: ctx.verifierId, slips: p.slips });
+  if (!hybridVerify(msg, p.holderProof, sub)) {
+    return fail("bad_holder_proof", "holder_proof", "holder signatures do not verify (both Ed25519 and ML-DSA-65 must pass)");
+  }
+  mark("holder_proof", true);
+
+  // 4. Status list (phase 5). Without the hook the row stays null: shown as "not checked".
+  if (ctx.isRevoked) {
+    for (let i = 0; i < p.slips.length; i++) {
+      let revoked: boolean;
+      try {
+        revoked = (await ctx.isRevoked(p.slips[i].body.status)) !== false;
+      } catch {
+        return fail("revoked", "status", `${label(i)}: status could not be checked (fails closed)`);
+      }
+      if (revoked) return fail("revoked", "status", `${label(i)}: revoked by the issuer`);
+    }
+    mark("status", true);
+  }
+
+  return { result: "valid", detail: ctx.isRevoked ? "all checks passed" : "all checks passed (revocation not checked yet)", checks, claims, slipIds };
 }

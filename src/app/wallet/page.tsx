@@ -1,5 +1,5 @@
-// PWA: passkey/PIN unlock and encrypted slips (§7.1b). Phase 4 adds QR scan and sharing,
-// phase 7 the upgrade of old slips.
+// PWA: passkey/PIN unlock and encrypted slips (§7.1b), "Scan to share" (§7.2; ShareFlow.tsx),
+// and later (phase 7) the upgrade of old slips.
 import type { Metadata } from "next";
 import RegisterServiceWorker from "./RegisterServiceWorker";
 import WalletApp from "./WalletApp";
