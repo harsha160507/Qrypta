@@ -19,6 +19,13 @@ export interface SlipRow {
   alg: typeof HYBRID_ALG;
   issued_at: string;
   expires_at: string;
+  /** Pseudonymous worker id at the bank (mock KYC record id, never a name); null if not tied to a login. */
+  worker_ref: string | null;
+  /**
+   * Income slips only: the last month covered, "YYYY-MM" (a period label, like expires_at; no
+   * amount or band). Lets the bank refuse an older income slip while a later one is live.
+   */
+  covers_through: string | null;
 }
 
 export interface SlipStore {
@@ -81,7 +88,7 @@ export function buildSlip(a: BuildSlipArgs): Slip {
 }
 
 /** The index row for Supabase, built field by field from the body so no claim value can leak in. */
-export function slipRow(slip: Slip): SlipRow {
+export function slipRow(slip: Slip, workerRef: string | null = null, coversThrough: string | null = null): SlipRow {
   const { body } = slip;
   if (!body.sub.mldsa65) throw new Error("phase 2 slips are always hybrid");
   return {
@@ -94,6 +101,8 @@ export function slipRow(slip: Slip): SlipRow {
     alg: HYBRID_ALG,
     issued_at: new Date(body.iat * 1000).toISOString(),
     expires_at: new Date(body.exp * 1000).toISOString(),
+    worker_ref: workerRef,
+    covers_through: coversThrough,
   };
 }
 
@@ -101,6 +110,8 @@ export interface SlipRequest {
   type: ClaimType;
   claims: Record<string, unknown>;
   ttlSeconds: number;
+  /** Income slips: recorded in the row's covers_through (see SlipRow). */
+  coversThrough?: string;
 }
 
 /**
@@ -109,7 +120,7 @@ export interface SlipRequest {
  * insert writes nothing (at worst some status bits stay unused).
  */
 export async function issueSlips(
-  args: { holder: Required<HolderKeys>; slips: SlipRequest[]; now?: Date },
+  args: { holder: Required<HolderKeys>; slips: SlipRequest[]; now?: Date; workerRef?: string },
   deps: { store: SlipStore; issuer: IssuerSigner },
 ): Promise<Slip[]> {
   if (!Array.isArray(args.slips) || args.slips.length === 0) throw new Error("nothing to issue");
@@ -132,15 +143,15 @@ export async function issueSlips(
       sk: deps.issuer.sk,
     }),
   );
-  await deps.store.insertSlips(slips.map(slipRow));
+  await deps.store.insertSlips(slips.map((s, i) => slipRow(s, args.workerRef ?? null, args.slips[i].coversThrough ?? null)));
   return slips;
 }
 
 /** Single-slip convenience wrapper around issueSlips. */
 export async function issueSlip(
-  args: SlipRequest & { holder: Required<HolderKeys>; now?: Date },
+  args: SlipRequest & { holder: Required<HolderKeys>; now?: Date; workerRef?: string },
   deps: { store: SlipStore; issuer: IssuerSigner },
 ): Promise<Slip> {
-  const [slip] = await issueSlips({ holder: args.holder, now: args.now, slips: [args] }, deps);
+  const [slip] = await issueSlips({ holder: args.holder, now: args.now, workerRef: args.workerRef, slips: [args] }, deps);
   return slip;
 }

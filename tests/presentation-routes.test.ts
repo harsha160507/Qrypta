@@ -10,10 +10,14 @@ import { DEMO_VERIFIERS } from "@/lib/presentation/verifiers";
 import type { PresentationRequest } from "@/lib/types/slip";
 import { memoryKV } from "@/lib/wallet/storage";
 import { setupWallet } from "@/lib/wallet/vault";
+import { memoryIssuerStore } from "@/lib/slips/registry";
+import { configureIssuerBackend } from "@/lib/slips/server";
 
 const seed = () => toB64u(crypto.getRandomValues(new Uint8Array(32)));
 
 beforeAll(() => {
+  // No Supabase in tests: the status list comes from an in-memory issuer store.
+  configureIssuerBackend((() => { const m = memoryIssuerStore(); return { store: m, registry: m, statusSource: m }; })());
   // Issuer keys for this test process (routes read them via issuerPublicInfo()).
   process.env.ISSUER_ID = "did:web:issuer.qrypta.test";
   process.env.ISSUER_ED25519_SK = seed();

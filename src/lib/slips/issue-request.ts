@@ -4,10 +4,17 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { fromB64u, toB64u } from "@/lib/crypto/encoding";
 import { LENGTHS } from "@/lib/crypto/hybrid";
 import type { ClaimType } from "@/lib/types/slip";
+import { isMonth } from "./income";
 
-/** Slip types /api/issue hands out in phase 2. IncomeRecordFY comes from /api/income/refresh (phase 5). */
+/** KYC slip types: claims come from the bank's KYC record (mock-workers.ts). */
 export const ISSUABLE_TYPES = ["AgeOver18", "DrivingLicenceValid", "IdentityVerified", "BankAccountVerified"] as const satisfies readonly ClaimType[];
 export type IssuableType = (typeof ISSUABLE_TYPES)[number];
+
+/** The income slip (§7.1a): claims come from the bank's transactions; refreshed monthly via /api/income/refresh. */
+export const INCOME_TYPE = "IncomeRecordFY" as const satisfies ClaimType;
+/** Everything POST /api/issue accepts in `types`. */
+export const ISSUE_REQUEST_TYPES = [...ISSUABLE_TYPES, INCOME_TYPE] as const;
+export type IssueRequestType = (typeof ISSUE_REQUEST_TYPES)[number];
 
 /** Largest request body accepted (a request is ~3 KB: the ML-DSA-65 key is 2,603 base64url chars). */
 export const MAX_ISSUE_REQUEST_BYTES = 16 * 1024;
@@ -18,7 +25,13 @@ export const MAX_ISSUE_REQUEST_BYTES = 16 * 1024;
  */
 export interface IssueRequest {
   holder: { ed25519: string; mldsa65: string };
-  types: IssuableType[];
+  types: IssueRequestType[];
+  /**
+   * Income slip only: last month it covers, "YYYY-MM". Omitted = the last completed month.
+   * Demo option: an earlier month of the same FY, so /api/income/refresh can then be shown.
+   * Shape is checked here; the range (never after the last completed month) in issue-handler.ts.
+   */
+  coversThrough?: string;
 }
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -57,11 +70,11 @@ function checkEd25519Point(v: string): string | null {
 
 export function parseIssueRequest(input: unknown): ParseResult<IssueRequest> {
   if (!isPlainObject(input)) return { ok: false, error: "body must be a JSON object" };
-  const allowed = new Set(["holder", "types"]);
+  const allowed = new Set(["holder", "types", "coversThrough"]);
   const extra = Object.keys(input).filter((k) => !allowed.has(k));
   if (extra.length) return { ok: false, error: `unknown field(s): ${extra.join(", ")}` };
 
-  const { holder, types } = input;
+  const { holder, types, coversThrough } = input;
 
   if (!isPlainObject(holder)) return { ok: false, error: "holder must be an object {ed25519, mldsa65}" };
   const holderExtra = Object.keys(holder).filter((k) => k !== "ed25519" && k !== "mldsa65");
@@ -74,19 +87,25 @@ export function parseIssueRequest(input: unknown): ParseResult<IssueRequest> {
   if (pqErr) return { ok: false, error: pqErr };
 
   if (!Array.isArray(types) || types.length === 0) return { ok: false, error: "types must be a non-empty array" };
-  if (types.length > ISSUABLE_TYPES.length) return { ok: false, error: "too many types" };
+  if (types.length > ISSUE_REQUEST_TYPES.length) return { ok: false, error: "too many types" };
   for (const t of types) {
-    if (typeof t !== "string" || !(ISSUABLE_TYPES as readonly string[]).includes(t)) {
+    if (typeof t !== "string" || !(ISSUE_REQUEST_TYPES as readonly string[]).includes(t)) {
       return { ok: false, error: `type not issuable here: ${String(t).slice(0, 40)}` };
     }
   }
   if (new Set(types).size !== types.length) return { ok: false, error: "types must not repeat" };
 
+  if (coversThrough !== undefined) {
+    if (!types.includes(INCOME_TYPE)) return { ok: false, error: "coversThrough is only for the IncomeRecordFY slip" };
+    if (!isMonth(coversThrough)) return { ok: false, error: "coversThrough must be a month, YYYY-MM" };
+  }
+
   return {
     ok: true,
     value: {
       holder: { ed25519: holder.ed25519 as string, mldsa65: holder.mldsa65 as string },
-      types: types as IssuableType[],
+      types: types as IssueRequestType[],
+      ...(coversThrough !== undefined ? { coversThrough: coversThrough as string } : {}),
     },
   };
 }

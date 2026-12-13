@@ -1,7 +1,10 @@
 "use client";
 
 // Red/green result: which checks passed, which one failed, and only the disclosed facts.
+// An income slip's months are drawn by IncomeChart instead of listed.
+import IncomeChart from "@/components/IncomeChart";
 import { SLIP_LABELS } from "@/components/SlipCard";
+import { parseMonthClaim } from "@/lib/slips/income";
 import type { SessionOutcome } from "@/lib/presentation/session-store";
 import { CHECK_ORDER, type CheckId } from "@/lib/presentation/verify";
 import type { ClaimType } from "@/lib/types/slip";
@@ -43,15 +46,16 @@ export default function VerifyResult({ outcome }: { outcome: SessionOutcome }) {
         <ul className="mt-4 space-y-1 text-sm">
           {CHECK_ORDER.map((id) => {
             const r = byId.get(id);
-            const status = r === true ? "pass" : r === false ? "fail" : id === "status" && ok ? "later" : "skip";
+            // null on a valid result can only be the status row without a status-list hook.
+            const status = r === true ? "pass" : r === false ? "fail" : ok ? "unchecked" : "skip";
             return (
               <li key={id} className="flex items-center gap-2">
                 <span
                   className={`inline-flex w-14 justify-center rounded-full px-2 py-0.5 text-xs font-medium ${
-                    { pass: "bg-emerald-200 text-emerald-900", fail: "bg-red-200 text-red-900", later: "bg-amber-100 text-amber-900", skip: "bg-neutral-200 text-neutral-600" }[status]
+                    { pass: "bg-emerald-200 text-emerald-900", fail: "bg-red-200 text-red-900", unchecked: "bg-amber-100 text-amber-900", skip: "bg-neutral-200 text-neutral-600" }[status]
                   }`}
                 >
-                  {{ pass: "pass", fail: "FAIL", later: "phase 5", skip: "not run" }[status]}
+                  {{ pass: "pass", fail: "FAIL", unchecked: "skipped", skip: "not run" }[status]}
                 </span>
                 <span>{CHECK_LABELS[id]}</span>
               </li>
@@ -62,11 +66,33 @@ export default function VerifyResult({ outcome }: { outcome: SessionOutcome }) {
 
       {ok && (
         <div className="mt-4">
+          {outcome.claims.IncomeRecordFY && (
+            <div className="mb-3">
+              <IncomeChart facts={outcome.claims.IncomeRecordFY} />
+              <details className="mt-1 text-sm">
+                <summary className="cursor-pointer text-neutral-600">Monthly facts as a table</summary>
+                <table className="mt-1 w-full">
+                  <tbody>
+                    {Object.entries(outcome.claims.IncomeRecordFY)
+                      .filter(([name]) => parseMonthClaim(name))
+                      .map(([name, value]) => (
+                        <tr key={name} className="border-t border-emerald-200">
+                          <td className="py-1 pr-3 font-mono">{name}</td>
+                          <td className="py-1 font-mono font-semibold">{fmt(value)}</td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </details>
+            </div>
+          )}
           <p className="text-sm font-medium">Facts received (nothing else was sent):</p>
           <table className="mt-1 w-full text-sm">
             <tbody>
               {Object.entries(outcome.claims).flatMap(([type, facts]) =>
-                Object.entries(facts ?? {}).map(([name, value]) => (
+                Object.entries(facts ?? {})
+                  .filter(([name]) => type !== "IncomeRecordFY" || !parseMonthClaim(name))
+                  .map(([name, value]) => (
                   <tr key={`${type}.${name}`} className="border-t border-emerald-200">
                     <td className="py-1 pr-3 text-neutral-600">{SLIP_LABELS[type as ClaimType] ?? type}</td>
                     <td className="py-1 pr-3 font-mono">{name}</td>

@@ -4,6 +4,8 @@ import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
 import { hybridVerifyDetailed } from "@/lib/crypto/hybrid";
 import { hashDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
+import { decompress, isRevoked } from "@/lib/status-list/bitstring";
+import { LIST_ID_RE } from "@/lib/status-list/publish";
 import type { HolderKeys, SealAlg, Slip } from "@/lib/types/slip";
 import { slipIdFromBody } from "./id";
 
@@ -83,4 +85,37 @@ export function fetchIssuerInfo(): Promise<IssuerInfo> {
       throw e;
     });
   return issuerCache;
+}
+
+/**
+ * Revocation state of each slip, by recomputed id: true = revoked, false = not, null = could
+ * not be checked. Downloads each status list whole (GET /api/status-list/{id}, this origin's
+ * issuer), so the bank does not learn which slip is looked at.
+ */
+export async function fetchRevocation(slips: Slip[]): Promise<Map<string, boolean | null>> {
+  const lists = new Map<string, Promise<Uint8Array | null>>();
+  for (const s of slips) {
+    const id = s.body.status.list;
+    if (!lists.has(id) && LIST_ID_RE.test(id)) {
+      lists.set(
+        id,
+        fetch(`/api/status-list/${id}`, { cache: "no-store" })
+          .then((r) => readJson<{ encodedList: string }>(r, "status list"))
+          .then((j) => decompress(j.encodedList))
+          .catch(() => null),
+      );
+    }
+  }
+  const out = new Map<string, boolean | null>();
+  for (const s of slips) {
+    const list = await (lists.get(s.body.status.list) ?? Promise.resolve(null));
+    let v: boolean | null = null;
+    try {
+      v = list ? isRevoked(list, s.body.status.index) : null;
+    } catch {
+      v = null;
+    }
+    out.set(slipIdFromBody(s.body), v);
+  }
+  return out;
 }

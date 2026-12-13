@@ -1,7 +1,7 @@
 "use client";
 // "Scan to share" (§7.2): scan or paste the verifier's request link, read the request with
-// GET /v/{id}, preselect exactly the requested facts, sign with both holder keys and POST
-// the presentation back to the same link.
+// GET /v/{id}, preselect the requested facts (exact amounts only after a second approval),
+// sign with both holder keys and POST the presentation back to the same link.
 import { useCallback, useEffect, useRef, useState } from "react";
 import DisclosurePicker, { type Selection } from "@/components/DisclosurePicker";
 import QrScanner from "@/components/QrScanner";
@@ -9,13 +9,13 @@ import { buildPresentation, matchRequest, parseRequestUrl, pickDisclosures, type
 import { parsePresentationRequest } from "@/lib/presentation/request";
 import type { PresentResponse } from "@/lib/presentation/session-handler";
 import { readJson } from "@/lib/slips/check";
-import type { PresentationRequest, Slip } from "@/lib/types/slip";
+import type { ClaimType, PresentationRequest, Slip } from "@/lib/types/slip";
 import type { OpenWallet } from "@/lib/wallet/vault";
 
 type Step =
   | { kind: "input" }
   | { kind: "loading" }
-  | { kind: "pick"; url: string; host: string; request: PresentationRequest; matches: RequestMatch[] }
+  | { kind: "pick"; url: string; host: string; request: PresentationRequest; matches: RequestMatch[]; chosen: Partial<Record<ClaimType, string>> }
   | { kind: "sending" }
   | { kind: "sent"; result: PresentResponse; verifierName: string };
 
@@ -48,7 +48,7 @@ export default function ShareFlow({
         const parsed = parsePresentationRequest(await readJson<unknown>(res, "read request"), sessionId);
         if (!parsed.ok) throw new Error(`The request is malformed: ${parsed.error}`);
         const matches = matchRequest(parsed.value.required, slips, wallet.holder.publicKeys);
-        setStep({ kind: "pick", url, host: new URL(url).host, request: parsed.value, matches });
+        setStep({ kind: "pick", url, host: new URL(url).host, request: parsed.value, matches, chosen: {} });
       } catch (e) {
         setError(errText(e));
         setStep({ kind: "input" });
@@ -130,6 +130,11 @@ export default function ShareFlow({
 
       {step.kind === "pick" && (
         <DisclosurePicker
+          key={step.matches.map((m) => m.slip?.id ?? "-").join(".")}
+          onChooseSlip={(type, slipId) => {
+            const chosen = { ...step.chosen, [type]: slipId };
+            setStep({ ...step, chosen, matches: matchRequest(step.request.required, slips, wallet.holder.publicKeys, new Date(), chosen) });
+          }}
           request={step.request}
           host={step.host}
           matches={step.matches}

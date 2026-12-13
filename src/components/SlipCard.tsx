@@ -1,8 +1,8 @@
 "use client";
 
 // Shows a slip: type, issuer, issue/expiry dates, both seals checked in the browser
-// against the issuer keys from /api/issuer/keys, holder key fingerprints, and the slip id
-// recomputed from the body (a sent id is never trusted).
+// against the issuer keys from /api/issuer/keys, holder key fingerprints, the slip id
+// recomputed from the body (a sent id is never trusted), and its status-list bit.
 import { useMemo } from "react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromB64u, toB64u } from "@/lib/crypto/encoding";
@@ -40,7 +40,23 @@ function Mark({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-export default function SlipCard({ slip, issuer, holder }: { slip: Slip; issuer: IssuerInfo | null; holder?: Required<HolderKeys> }) {
+export default function SlipCard({
+  slip,
+  issuer,
+  holder,
+  revoked,
+  superseded,
+  onRemove,
+}: {
+  slip: Slip;
+  issuer: IssuerInfo | null;
+  holder?: Required<HolderKeys>;
+  /** From the issuer's status list: true = revoked, false = not, null/undefined = unknown. */
+  revoked?: boolean | null;
+  /** A newer slip of the same type is held (e.g. last month's income slip). */
+  superseded?: boolean;
+  onRemove?: () => void;
+}) {
   const check = useMemo(() => {
     if (!issuer) return null;
     try {
@@ -58,20 +74,27 @@ export default function SlipCard({ slip, issuer, holder }: { slip: Slip; issuer:
     }
   }, [slip]);
 
-  const status = !issuer ? "checking" : !check ? "invalid" : check.ok ? "valid" : check.expired && check.sealsOk ? "expired" : "invalid";
+  const base = !issuer ? "checking" : !check ? "invalid" : check.ok ? "valid" : check.expired && check.sealsOk ? "expired" : "invalid";
+  const status = base === "valid" && revoked ? "revoked" : base === "valid" && superseded ? "superseded" : base;
   const badge = {
     checking: "bg-neutral-100 text-neutral-600",
     valid: "bg-emerald-100 text-emerald-800",
     expired: "bg-amber-100 text-amber-800",
+    superseded: "bg-amber-100 text-amber-800",
+    revoked: "bg-red-100 text-red-800",
     invalid: "bg-red-100 text-red-800",
   }[status];
+  const covers = claims.find((c) => c.name === "coversThrough")?.value;
 
   return (
     <article className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-semibold">{SLIP_LABELS[slip.body.type] ?? slip.body.type}</h3>
-          <p className="truncate font-mono text-xs text-neutral-500">{slip.body.type}</p>
+          <p className="truncate font-mono text-xs text-neutral-500">
+            {slip.body.type}
+            {typeof covers === "string" ? ` · covers through ${covers}` : ""}
+          </p>
         </div>
         <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badge}`}>{status}</span>
       </div>
@@ -119,11 +142,18 @@ export default function SlipCard({ slip, issuer, holder }: { slip: Slip; issuer:
           <dt className="text-neutral-500">Slip id</dt>
           <dd className="break-all font-mono">{check?.id ?? "…"}</dd>
           <dt className="text-neutral-500">Status</dt>
-          <dd className="font-mono">list {slip.body.status.list} #{slip.body.status.index}</dd>
+          <dd className="font-mono">
+            list {slip.body.status.list} #{slip.body.status.index} · {revoked === true ? "revoked" : revoked === false ? "not revoked" : "not checked"}
+          </dd>
           <dt className="text-neutral-500">Algorithm</dt>
           <dd className="font-mono">{slip.body.alg}</dd>
         </dl>
       </details>
+      {onRemove && (
+        <button type="button" className="mt-2 text-xs text-red-700 underline" onClick={onRemove}>
+          Remove this {status === "superseded" || status === "revoked" ? status : ""} slip from the phone
+        </button>
+      )}
     </article>
   );
 }

@@ -51,10 +51,15 @@ export interface Slip {
   disclosures: string[]; // encoded disclosures held by the wallet
 }
 
-/** One slip type a verifier asks for, and exactly which of its claims (disclosure names). */
+/**
+ * One slip type a verifier asks for, and exactly which of its claims (disclosure names).
+ * `claims` must all be disclosed; `optional` ones may be (the holder decides, e.g. exact
+ * income amounts after a second approval). Anything in neither list is refused.
+ */
 export interface RequestedSlip {
   type: ClaimType;
   claims: string[];
+  optional?: string[];
 }
 
 /** What GET /v/{sessionId} returns to the wallet. Nothing personal: the request only. */

@@ -1,10 +1,12 @@
 // Verifier side (§7.3). Checks run in this order and stop at the first failure:
 //   1. both issuer seals (hybridVerify against the issuer's public keys)  -> failed_seal
-//   2. every disclosure hashes into its slip's _sd, and the disclosed facts are exactly
-//      the requested ones (missing or unrequested facts / slips are refused) -> bad_disclosure
+//   2. every disclosure hashes into its slip's _sd; every required fact is there and every
+//      other fact is one of the request's optional ones (missing required or unrequested
+//      facts / slips are refused)                                            -> bad_disclosure
 //   3. exp -> expired; then the echoed session id, nonce and verifier id must match the
 //      session, and both holder signatures must verify against `sub`        -> bad_holder_proof
-//   4. status-list bit (phase 5: `isRevoked` hook; omitted = not checked)    -> revoked
+//   4. status-list bit via the `isRevoked` hook (omitted = not checked; a throw or
+//      timeout fails closed)                                                 -> revoked
 // Phase 6 posts a fraud event after this, using the recomputed `slipIds`.
 // Pure apart from the optional hook: safe for client and server, no secret keys involved.
 import { canonicalize } from "@/lib/crypto/canonical";
@@ -38,8 +40,9 @@ export interface VerifyContext {
   issuer: IssuerInfo;
   now?: Date;
   /**
-   * Phase 5: status-list lookup, true = revoked. Omitted = not checked yet (the status row
-   * is reported as null, never as passed). A throw fails closed as `revoked`.
+   * Status-list lookup, true = revoked (status-list/publish.ts createStatusChecker, with a
+   * timeout). Omitted = not checked (the status row stays null, never passed). A throw fails
+   * closed as `revoked`.
    */
   isRevoked?: (ref: StatusRef) => Promise<boolean>;
 }
@@ -49,7 +52,7 @@ export interface VerifyOutcome {
   /** Which check failed and why, for the verifier screen. Never contains claim values. */
   detail: string;
   checks: CheckRow[];
-  /** Only when result is "valid": exactly the requested facts. */
+  /** Only when result is "valid": the required facts plus any optional ones the holder chose. */
   claims: DisclosedClaims;
   /** Slip ids recomputed from the bodies (phase 6 fingerprints these). */
   slipIds: string[];
@@ -78,7 +81,7 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
   }
   mark("issuer_seals", true);
 
-  // 2. Disclosures: each in _sd, no repeats, and exactly the requested facts.
+  // 2. Disclosures: each in _sd, no repeats, all required facts, nothing outside the request.
   const claims: DisclosedClaims = {};
   const seenTypes = new Set<string>();
   for (let i = 0; i < p.slips.length; i++) {
@@ -90,6 +93,7 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
     if (new Set(disclosures.map(hashDisclosure)).size !== disclosures.length) {
       return fail("bad_disclosure", "disclosures", `${label(i)}: a disclosure is repeated`);
     }
+    const allowed = new Set([...want.claims, ...(want.optional ?? [])]);
     const facts = new Map<string, unknown>(); // a Map: claim names like "__proto__" stay plain data
     for (const d of disclosures) {
       const decoded = verifyDisclosure(d, body._sd);
@@ -97,11 +101,12 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
       const [, name, value] = decoded;
       if (facts.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: fact "${name.slice(0, 64)}" disclosed twice`);
       // Policy: unrequested facts are refused, not silently ignored (share only what was asked).
-      if (!want.claims.includes(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: unrequested fact "${name.slice(0, 64)}" disclosed`);
+      if (!allowed.has(name)) return fail("bad_disclosure", "disclosures", `${label(i)}: unrequested fact "${name.slice(0, 64)}" disclosed`);
       facts.set(name, value);
     }
     const missing = want.claims.filter((c) => !facts.has(c));
     if (missing.length) return fail("bad_disclosure", "disclosures", `${label(i)}: requested fact(s) missing: ${missing.join(", ")}`);
+    // Object.fromEntries defines own properties, so a "__proto__" name cannot change the prototype.
     claims[body.type] = Object.fromEntries(facts);
   }
   const missingTypes = ctx.required.filter((r) => !seenTypes.has(r.type)).map((r) => r.type);
@@ -131,7 +136,7 @@ export async function verifyPresentation(p: Presentation, ctx: VerifyContext): P
   }
   mark("holder_proof", true);
 
-  // 4. Status list (phase 5). Without the hook the row stays null: shown as "not checked".
+  // 4. Status list. Without the hook the row stays null: shown as "not checked".
   if (ctx.isRevoked) {
     for (let i = 0; i < p.slips.length; i++) {
       let revoked: boolean;

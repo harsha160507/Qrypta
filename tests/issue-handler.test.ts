@@ -73,7 +73,9 @@ describe("parseIssueRequest", () => {
     ["types empty", { ...good, types: [] }],
     ["types not array", { ...good, types: "AgeOver18" }],
     ["unknown type", { ...good, types: ["Superuser"] }],
-    ["income type (phase 5)", { ...good, types: ["IncomeRecordFY"] }],
+    ["coversThrough without the income type", { ...good, coversThrough: "2026-10" }],
+    ["coversThrough not a month", { ...good, types: ["IncomeRecordFY"], coversThrough: "2026-13" }],
+    ["coversThrough as number", { ...good, types: ["IncomeRecordFY"], coversThrough: 202610 }],
     ["duplicate type", { ...good, types: ["AgeOver18", "AgeOver18"] }],
     ["too many types", { ...good, types: [...ISSUABLE_TYPES, "AgeOver18"] }],
   ];
@@ -161,7 +163,7 @@ describe("handleIssue", () => {
 
   it.each([
     ["invalid JSON", "{not json", 400],
-    ["validation failure", JSON.stringify({ ...good, types: ["IncomeRecordFY"] }), 400],
+    ["validation failure", JSON.stringify({ ...good, types: ["Superuser"] }), 400],
     ["oversized body", JSON.stringify({ ...good, pad: "x".repeat(20_000) }), 413],
   ])("returns an error for %s and touches no store", async (_n, raw, status) => {
     const { d, store } = deps();

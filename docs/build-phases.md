@@ -132,6 +132,8 @@ Files: [src/lib/wallet/](../src/lib/wallet/), [src/app/wallet/page.tsx](../src/a
 
 **Done when:** the lender view shows April to November bands, exact amounts appear only after approval, a revoked slip shows red, and last month's superseded income slip also fails.
 
+**As built:** run `supabase/migrations/002_revocation.sql` first. Demo path: wallet "Bank login & get slips" with the income slip covering through 2026-10, then "Refresh income slip" (jumps to the last completed month, 2026-11; the old one is revoked and kept on the phone marked superseded). On `/verify` pick QuickCash (lending): bands are shared by default, exact amounts only after the wallet's "Approve sharing exact amounts" tap. Choose the older version in the wallet's "Version to share" to show the superseded slip failing. Revoke any slip on `/issuer` ("Slips on record for this worker"). The refresh is triggered from the wallet here; in production it is a monthly job.
+
 ---
 
 ## Phase 6: Fraud layer

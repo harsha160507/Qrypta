@@ -133,7 +133,7 @@ describe("slipRow (what goes into Supabase)", () => {
 
   it("has only the schema's index fields", () => {
     expect(Object.keys(row).sort()).toEqual(
-      ["alg", "expires_at", "holder_ed25519", "holder_mldsa65", "id", "issued_at", "status_index", "status_list", "type"].sort(),
+      ["alg", "expires_at", "holder_ed25519", "holder_mldsa65", "id", "issued_at", "status_index", "status_list", "type", "worker_ref", "covers_through"].sort(),
     );
     expect(row).toMatchObject({
       id: slip.id,
@@ -145,7 +145,10 @@ describe("slipRow (what goes into Supabase)", () => {
       alg: "Ed25519+ML-DSA-65",
       issued_at: new Date(1_765_000_000_000).toISOString(),
       expires_at: new Date(1_796_536_000_000).toISOString(),
+      worker_ref: null,
+      covers_through: null,
     });
+    expect(slipRow(slip, "ravi").worker_ref).toBe("ravi");
   });
 
   it("contains no claim values, disclosures, salts or hashes", () => {

@@ -1,26 +1,24 @@
 // Issue double-sealed slips to a holder (§7.1).
 // Requires the mock bank login session (POST /api/bank/login): the worker id comes from
-// that signed cookie, never from the body. Body: { holder: { ed25519, mldsa65 }, types }.
-// Claim values come from the bank's own KYC record (mock data), never from the client.
+// that signed cookie, never from the body. Body: { holder: { ed25519, mldsa65 }, types,
+// coversThrough? }. Claim values come from the bank's own KYC record and transactions
+// (mock data), never from the client. Issuing an income slip revokes the worker's older ones.
 // Rate limit: 10 requests per 10 minutes per worker, in memory (see session-server.ts).
 import { NextResponse, type NextRequest } from "next/server";
 import { readBodyCapped } from "@/lib/http/read-body";
 import { getBankSession, issueLimiter } from "@/lib/bank/session-server";
 import type { BankSession } from "@/lib/bank/session";
 import { issuerKeys } from "@/lib/issuer/keys";
+import { getWorkerIncome } from "@/lib/issuer/mock-transactions";
 import { getWorker } from "@/lib/issuer/mock-workers";
-import type { SlipStore } from "@/lib/slips/issue";
 import { handleIssue } from "@/lib/slips/issue-handler";
 import { MAX_ISSUE_REQUEST_BYTES } from "@/lib/slips/issue-request";
-import { supabaseSlipStore } from "@/lib/slips/store";
+import { issuerGlobals } from "@/lib/slips/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
-
-// One store per server process, so the status list row is checked only once.
-let store: SlipStore | null = null;
 
 export async function POST(req: NextRequest) {
   let session: BankSession | null;
@@ -43,12 +41,17 @@ export async function POST(req: NextRequest) {
       ? NextResponse.json({ error: "request body too large" }, { status: 413, headers: NO_STORE })
       : NextResponse.json({ error: "could not read request body" }, { status: 400, headers: NO_STORE });
   }
+  // One store per server process (issuerGlobals), so the status list row is checked only once.
+  const g = issuerGlobals();
   const res = await handleIssue(
     body.text,
     {
-      store: (store ??= supabaseSlipStore()),
+      store: g.store,
+      registry: g.registry,
+      onRevoked: (listId) => g.publisher.invalidate(listId),
       issuer: issuerKeys,
       workerClaims: (id) => getWorker(id)?.claims,
+      workerIncome: getWorkerIncome,
       allowIssue: (workerId) => issueLimiter.hit(workerId),
     },
     { workerId: session.sub },

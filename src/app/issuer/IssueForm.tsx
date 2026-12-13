@@ -4,9 +4,14 @@
 // the worker's mock bank credentials, issues, then logs out. The holder keys here are
 // throwaway demo keys: only the public halves are kept, so slips issued here can never be
 // presented (no holder proof is possible). Real slips are fetched by the wallet (/wallet).
+// Phase 5: the bank's list of the worker's slips (ids, types, status; no claim values) with
+// a Revoke button each (POST /api/revoke), so a slip held in the phone's wallet can be
+// revoked here and then fails at the verifier.
 import { useState } from "react";
 import { DEMO_BANK_LOGIN } from "@/lib/bank/demo-login";
 import { readJson } from "@/lib/slips/check";
+import type { SlipSummary } from "@/lib/slips/revoke-handler";
+import { SLIP_LABELS } from "@/components/SlipCard";
 import { canonicalize } from "@/lib/crypto/canonical";
 import { utf8 } from "@/lib/crypto/encoding";
 import { generateHybridKeys, hybridVerify, publicKeysToB64u } from "@/lib/crypto/hybrid";
@@ -43,6 +48,50 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
   const [error, setError] = useState<string | null>(null);
   const [results, setResults] = useState<Checked[]>([]);
   const [issuerInfo, setIssuerInfo] = useState<IssuerInfo | null>(null);
+  const [bankSlips, setBankSlips] = useState<SlipSummary[] | null>(null);
+  const [revoked, setRevoked] = useState<Set<string>>(new Set());
+
+  /** Log in as the worker, run `fn` with the session cookie, always log out. */
+  async function withBank<T>(fn: () => Promise<T>): Promise<T> {
+    const login = await readJson<{ displayName: string }>(
+      await fetch("/api/bank/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) }),
+      "bank login",
+    );
+    setLoggedInAs(login.displayName);
+    try {
+      return await fn();
+    } finally {
+      await fetch("/api/bank/logout", { method: "POST" }).catch(() => {});
+    }
+  }
+
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const loadSlips = () =>
+    act(async () => {
+      const { slips } = await withBank(async () => readJson<{ slips: SlipSummary[] }>(await fetch("/api/slips", { cache: "no-store" }), "list slips"));
+      setBankSlips(slips);
+    });
+
+  const revoke = (slipId: string) =>
+    act(async () => {
+      if (!confirm("Revoke this slip? Every verifier will refuse it from now on. This cannot be undone.")) return;
+      await withBank(async () =>
+        readJson(await fetch("/api/revoke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slipId }) }), "revoke"),
+      );
+      setRevoked((r) => new Set(r).add(slipId));
+      setBankSlips((list) => list?.map((x) => (x.id === slipId ? { ...x, revokedAt: x.revokedAt ?? new Date().toISOString() } : x)) ?? null);
+    });
 
   function toggle(t: IssuableType) {
     setTypes((prev) => {
@@ -190,8 +239,63 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
       )}
 
       {results.map((r) => (
-        <SlipResult key={r.slip.id} r={r} />
+        <SlipResult key={r.slip.id} r={r} revoked={revoked.has(slipIdFromBody(r.slip.body))} busy={busy} onRevoke={() => revoke(slipIdFromBody(r.slip.body))} />
       ))}
+
+      <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="font-semibold">Slips on record for this worker</h2>
+          <button type="button" className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm disabled:opacity-40" disabled={busy || !username || !password} onClick={loadSlips}>
+            {bankSlips ? "Reload" : "Load"}
+          </button>
+        </div>
+        <p className="mt-1 text-xs text-neutral-500">
+          What the bank keeps: slip id, type, status-list index, dates. No claim values. Revoking flips the slip&apos;s bit in status list
+          (GET /api/status-list/1); verifiers see it within seconds.
+        </p>
+        {bankSlips && bankSlips.length === 0 && <p className="mt-3 text-sm text-neutral-500">No slips on record.</p>}
+        {bankSlips && bankSlips.length > 0 && (
+          <table className="mt-3 w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-neutral-500">
+                <th className="py-1 pr-2 font-normal">Type</th>
+                <th className="py-1 pr-2 font-normal">Issued</th>
+                <th className="py-1 pr-2 font-normal">Status</th>
+                <th className="py-1 font-normal" />
+              </tr>
+            </thead>
+            <tbody>
+              {bankSlips.map((x) => (
+                <tr key={x.id} className="border-t border-neutral-100 align-top">
+                  <td className="py-1.5 pr-2">
+                    {SLIP_LABELS[x.type] ?? x.type}
+                    <span className="block font-mono text-[10px] text-neutral-400">{x.id.slice(0, 16)}… #{x.status.index}</span>
+                  </td>
+                  <td className="py-1.5 pr-2 text-xs">{new Date(x.issuedAt).toLocaleString()}</td>
+                  <td className="py-1.5 pr-2 text-xs">
+                    {x.supersededBy ? (
+                      <span className="text-amber-800">superseded</span>
+                    ) : x.revokedAt ? (
+                      <span className="text-red-700">revoked</span>
+                    ) : new Date(x.expiresAt).getTime() <= Date.now() ? (
+                      <span className="text-neutral-500">expired</span>
+                    ) : (
+                      <span className="text-emerald-700">active</span>
+                    )}
+                  </td>
+                  <td className="py-1.5 text-right">
+                    {!x.revokedAt && (
+                      <button type="button" className="rounded-lg border border-red-300 px-2 py-1 text-xs text-red-700 disabled:opacity-40" disabled={busy} onClick={() => revoke(x.id)}>
+                        Revoke
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </div>
   );
 }
@@ -204,7 +308,7 @@ function Check({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-function SlipResult({ r }: { r: Checked }) {
+function SlipResult({ r, revoked, busy, onRevoke }: { r: Checked; revoked: boolean; busy: boolean; onRevoke: () => void }) {
   const { slip } = r;
   const allOk = r.sealsOk && r.tamperedRejected && r.disclosuresOk && r.boundToHolder && r.idOk;
   return (
@@ -227,6 +331,15 @@ function SlipResult({ r }: { r: Checked }) {
         <Check ok={r.boundToHolder} label="Bound to the demo holder keys (sub)" />
         <Check ok={r.idOk} label="Slip id = SHA-256 of the canonical body" />
       </ul>
+      <div className="mt-3 flex items-center gap-3 text-sm">
+        {revoked ? (
+          <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">revoked: status bit #{slip.body.status.index} set</span>
+        ) : (
+          <button type="button" className="rounded-lg border border-red-300 px-3 py-1.5 text-red-700 disabled:opacity-40" disabled={busy} onClick={onRevoke}>
+            Revoke this slip
+          </button>
+        )}
+      </div>
 
       <h3 className="mt-4 text-sm font-medium text-neutral-700">Disclosures (held only by the wallet)</h3>
       <table className="mt-1 w-full text-sm">

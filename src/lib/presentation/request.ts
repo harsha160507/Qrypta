@@ -19,7 +19,8 @@ export const SESSION_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 export const CLAIM_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 export const MAX_REQUESTED_SLIPS = 4;
-export const MAX_CLAIMS_PER_SLIP = 16;
+/** Required + optional names per slip: a full-year income request is 5 + 12 bands + 12 amounts = 29. */
+export const MAX_CLAIMS_PER_SLIP = 32;
 /** Two slips ≈ 20 KB as sent (each slip carries a 3,309-byte ML-DSA seal and a 1,952-byte key). */
 export const MAX_PRESENTATION_BYTES = 64 * 1024;
 export const MAX_SESSION_REQUEST_BYTES = 4 * 1024;
@@ -41,31 +42,45 @@ function unknownKeys(o: Record<string, unknown>, allowed: readonly string[]): st
 
 const isB64u = (v: unknown, max = MAX_B64U_CHARS): v is string => typeof v === "string" && v.length <= max && B64U.test(v);
 
-/** `required` of POST /api/sessions: 1..4 distinct slip types, each with 1..16 distinct claim names. */
+function parseClaimList(v: unknown, what: string): ParseResult<string[]> {
+  if (!Array.isArray(v)) return { ok: false, error: `${what} must be an array` };
+  for (const c of v) {
+    if (typeof c !== "string" || !CLAIM_NAME_RE.test(c)) return { ok: false, error: `bad claim name: ${String(c).slice(0, 40)}` };
+  }
+  if (new Set(v).size !== v.length) return { ok: false, error: "claim names must not repeat" };
+  return { ok: true, value: [...(v as string[])] };
+}
+
+/**
+ * `required` of POST /api/sessions: 1..4 distinct slip types. Each has 1+ required `claims`
+ * and optionally `optional` claims (the holder may add them; e.g. exact income amounts),
+ * at most 32 names per slip in total, no name in both lists.
+ */
 export function parseRequired(input: unknown): ParseResult<RequestedSlip[]> {
   if (!Array.isArray(input) || input.length === 0) return { ok: false, error: "required must be a non-empty array" };
   if (input.length > MAX_REQUESTED_SLIPS) return { ok: false, error: `at most ${MAX_REQUESTED_SLIPS} slip types per request` };
   const out: RequestedSlip[] = [];
   for (const r of input) {
-    if (!isPlainObject(r)) return { ok: false, error: "each required entry must be {type, claims}" };
-    const extra = unknownKeys(r, ["type", "claims"]);
+    if (!isPlainObject(r)) return { ok: false, error: "each required entry must be {type, claims, optional?}" };
+    const extra = unknownKeys(r, ["type", "claims", "optional"]);
     if (extra.length) return { ok: false, error: `unknown required field(s): ${extra.join(", ").slice(0, 80)}` };
     if (typeof r.type !== "string" || !(CLAIM_TYPES as readonly string[]).includes(r.type)) {
       return { ok: false, error: `unknown slip type: ${String(r.type).slice(0, 40)}` };
     }
     if (out.some((o) => o.type === r.type)) return { ok: false, error: "slip types must not repeat" };
     if (!Array.isArray(r.claims) || r.claims.length === 0) return { ok: false, error: "claims must be a non-empty array" };
-    if (r.claims.length > MAX_CLAIMS_PER_SLIP) return { ok: false, error: `at most ${MAX_CLAIMS_PER_SLIP} claims per slip` };
-    for (const c of r.claims) {
-      if (typeof c !== "string" || !CLAIM_NAME_RE.test(c)) return { ok: false, error: `bad claim name: ${String(c).slice(0, 40)}` };
-    }
-    if (new Set(r.claims).size !== r.claims.length) return { ok: false, error: "claim names must not repeat" };
-    out.push({ type: r.type as ClaimType, claims: [...(r.claims as string[])] });
+    const claims = parseClaimList(r.claims, "claims");
+    if (!claims.ok) return claims;
+    const optional: ParseResult<string[]> = r.optional === undefined ? { ok: true, value: [] } : parseClaimList(r.optional, "optional");
+    if (!optional.ok) return optional;
+    if (claims.value.length + optional.value.length > MAX_CLAIMS_PER_SLIP) return { ok: false, error: `at most ${MAX_CLAIMS_PER_SLIP} claims per slip` };
+    if (optional.value.some((c) => claims.value.includes(c))) return { ok: false, error: "a claim cannot be both required and optional" };
+    out.push(optional.value.length ? { type: r.type as ClaimType, claims: claims.value, optional: optional.value } : { type: r.type as ClaimType, claims: claims.value });
   }
   return { ok: true, value: out };
 }
 
-function parseSeal(v: unknown, name: string): ParseResult<Seal> {
+export function parseSeal(v: unknown, name: string): ParseResult<Seal> {
   if (!isPlainObject(v)) return { ok: false, error: `${name} must be an object` };
   const extra = unknownKeys(v, ["ed25519", "mldsa65"]);
   if (extra.length) return { ok: false, error: `unknown ${name} field(s)` };
@@ -84,7 +99,7 @@ const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSaf
  * The signed body, field types only. Unknown fields are refused here (the issuer never
  * signs any), so the body that is verified is exactly the one that was parsed.
  */
-function parseBody(v: unknown): ParseResult<SlipBody> {
+export function parseSlipBody(v: unknown): ParseResult<SlipBody> {
   if (!isPlainObject(v)) return { ok: false, error: "body must be an object" };
   const extra = unknownKeys(v, ["iss", "sub", "iat", "exp", "type", "status", "_sd", "alg"]);
   if (extra.length) return { ok: false, error: "unknown body field(s)" };
@@ -117,7 +132,7 @@ function parseSlipPresentation(v: unknown): ParseResult<SlipPresentation> {
   if (!isPlainObject(v)) return { ok: false, error: "each slip must be an object" };
   const extra = unknownKeys(v, ["body", "seal", "disclosures"]);
   if (extra.length) return { ok: false, error: "unknown slip field(s)" };
-  const body = parseBody(v.body);
+  const body = parseSlipBody(v.body);
   if (!body.ok) return body;
   const seal = parseSeal(v.seal, "seal");
   if (!seal.ok) return seal;

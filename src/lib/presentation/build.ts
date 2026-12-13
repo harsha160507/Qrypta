@@ -1,8 +1,8 @@
-// Wallet side (§7.2): match a verifier's request against the slips held, pick exactly the
-// requested disclosures, and add the hybrid holder proof (both holder keys sign the bytes
+// Wallet side (§7.2): match a verifier's request against the slips held, pick the required
+// disclosures and any optional ones the holder chose, and add the hybrid holder proof (both holder keys sign the bytes
 // from message.ts). Browser and Node-testable; no server imports.
 import { decodeDisclosure } from "@/lib/sd/disclosure";
-import type { HolderKeys, Presentation, PresentationRequest, RequestedSlip, Slip } from "@/lib/types/slip";
+import type { ClaimType, HolderKeys, Presentation, PresentationRequest, RequestedSlip, Slip } from "@/lib/types/slip";
 import type { HolderSigner } from "@/lib/wallet/keys";
 import { presentationMessage } from "./message";
 import { SESSION_ID_RE } from "./request";
@@ -16,28 +16,36 @@ export interface RequestedFact {
 
 export interface RequestMatch {
   requested: RequestedSlip;
-  /** Newest unexpired slip of the requested type bound to this holder, or null. */
+  /** The slip to share: the chosen one, else the newest unexpired slip of the type bound to this holder; or null. */
   slip: Slip | null;
-  /** Requested facts the slip holds (in the order requested). */
+  /** Every usable slip of the type, newest first (an older one is e.g. a superseded income slip). */
+  options: Slip[];
+  /** Required facts the slip holds (in the order requested). */
   facts: RequestedFact[];
-  /** Requested claim names the slip does not hold. */
+  /** Optional facts the slip holds (in the order requested). Not chosen unless the holder adds them. */
+  optionalFacts: RequestedFact[];
+  /** Required claim names the slip does not hold. */
   missing: string[];
 }
 
 const sameHolder = (a: HolderKeys, b: Required<HolderKeys>) => a.ed25519 === b.ed25519 && a.mldsa65 === b.mldsa65;
 
-/** For each requested slip type, the slip and facts the wallet would share. */
+/**
+ * For each requested slip type, the slip and facts the wallet would share. `chosen` maps a
+ * type to a slip id (recomputed ids, as listSlips returns them) to use instead of the newest.
+ */
 export function matchRequest(
   required: RequestedSlip[],
   slips: Slip[],
   holder: Required<HolderKeys>,
   now: Date = new Date(),
+  chosen: Partial<Record<ClaimType, string>> = {},
 ): RequestMatch[] {
   return required.map((requested) => {
-    const slip =
-      slips
-        .filter((s) => s.body.type === requested.type && s.body.exp * 1000 > now.getTime() && sameHolder(s.body.sub, holder))
-        .sort((a, b) => b.body.iat - a.body.iat)[0] ?? null;
+    const options = slips
+      .filter((s) => s.body.type === requested.type && s.body.exp * 1000 > now.getTime() && sameHolder(s.body.sub, holder))
+      .sort((a, b) => b.body.iat - a.body.iat);
+    const slip = options.find((s) => s.id === chosen[requested.type]) ?? options[0] ?? null;
     const held = new Map<string, RequestedFact>();
     for (const encoded of slip?.disclosures ?? []) {
       try {
@@ -48,8 +56,9 @@ export function matchRequest(
       }
     }
     const facts = requested.claims.flatMap((c) => (held.has(c) ? [held.get(c)!] : []));
+    const optionalFacts = (requested.optional ?? []).flatMap((c) => (held.has(c) ? [held.get(c)!] : []));
     const missing = requested.claims.filter((c) => !held.has(c));
-    return { requested, slip, facts, missing };
+    return { requested, slip, options, facts, optionalFacts, missing };
   });
 }
 

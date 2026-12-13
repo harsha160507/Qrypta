@@ -90,7 +90,7 @@ export function createSessionStore(opts: { ttlMs?: number; resultTtlMs?: number;
         pollToken: rand(32),
         nonce: rand(32),
         verifier,
-        required: required.map((r) => ({ type: r.type, claims: [...r.claims] })),
+        required: required.map((r) => (r.optional?.length ? { type: r.type, claims: [...r.claims], optional: [...r.optional] } : { type: r.type, claims: [...r.claims] })),
         createdAt: t,
         expiresAt: t + ttlMs,
         state: "pending",

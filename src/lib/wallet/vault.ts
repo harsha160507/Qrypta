@@ -158,6 +158,18 @@ export async function saveSlips(kv: KV, w: OpenWallet, slips: Slip[]): Promise<n
   return added;
 }
 
+/** Delete the stored slip whose recomputed id is `id`. Returns true if one was removed. */
+export async function removeSlip(kv: KV, w: OpenWallet, id: string): Promise<boolean> {
+  for (const k of (await kv.keys()).filter((k) => k.startsWith(SLIP_PREFIX))) {
+    const slip = await openJson<Slip>(w.dek, (await kv.get(k)) as never, k);
+    if (slipIdFromBody(slip.body) === id) {
+      await kv.del(k);
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Delete everything: keys, slips, meta. The slips stay valid at the bank until revoked. */
 export async function resetWallet(kv: KV): Promise<void> {
   for (const k of await kv.keys()) await kv.del(k);

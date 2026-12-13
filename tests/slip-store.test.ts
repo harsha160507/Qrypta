@@ -64,7 +64,7 @@ function fakeDb(opts: { beforeUpdate?: (tables: Record<string, Row[]>) => void }
 const noSleep = { sleep: async () => {}, listId: "1" };
 const row = (id: string, index: number): SlipRow => ({
   id, type: "AgeOver18", holder_ed25519: "e", holder_mldsa65: "m", status_list: "1", status_index: index,
-  alg: "Ed25519+ML-DSA-65", issued_at: new Date(0).toISOString(), expires_at: new Date(1000).toISOString(),
+  alg: "Ed25519+ML-DSA-65", issued_at: new Date(0).toISOString(), expires_at: new Date(1000).toISOString(), worker_ref: null, covers_through: null,
 });
 
 describe("supabaseSlipStore (mocked Supabase)", () => {

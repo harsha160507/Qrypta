@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import SlipCard, { keyFingerprint } from "@/components/SlipCard";
 import ShareFlow from "./ShareFlow";
 import { DEMO_BANK_LOGIN } from "@/lib/bank/demo-login";
-import { checkSlip, fetchIssuerInfo, readJson, type IssuerInfo } from "@/lib/slips/check";
-import { ISSUABLE_TYPES } from "@/lib/slips/issue-request";
+import { checkSlip, fetchIssuerInfo, fetchRevocation, readJson, type IssuerInfo } from "@/lib/slips/check";
+import { fyMonths, fyOfMonth, lastCompletedMonth } from "@/lib/slips/income";
+import { INCOME_TYPE, ISSUE_REQUEST_TYPES } from "@/lib/slips/issue-request";
+import { decodeDisclosure } from "@/lib/sd/disclosure";
 import type { Slip } from "@/lib/types/slip";
 import { MIN_PIN_LENGTH } from "@/lib/wallet/crypto";
 import { enrolPrfPasskey, passkeyAvailability, passkeyPrfOutput } from "@/lib/wallet/passkey";
@@ -16,6 +18,7 @@ import {
   lock,
   readMeta,
   removePasskey,
+  removeSlip,
   resetWallet,
   saveSlips,
   setupWallet,
@@ -45,6 +48,10 @@ export default function WalletApp() {
   const [wallet, setWallet] = useState<OpenWallet | null>(null);
   const [slips, setSlips] = useState<Slip[]>([]);
   const [issuer, setIssuer] = useState<IssuerInfo | null>(null);
+  /** Status-list bit per slip id (true = revoked by the bank). */
+  const [revocation, setRevocation] = useState<Map<string, boolean | null>>(new Map());
+  /** Bumped to re-download the status lists (back in view, after a share). Unlock sets `slips`, which also re-checks. */
+  const [revCheck, setRevCheck] = useState(0);
   const [passkeyAvail, setPasskeyAvail] = useState<"no" | "unknown" | "yes">("no");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -100,6 +107,26 @@ export default function WalletApp() {
     })();
   }, []);
 
+  // Check every held slip against the bank's status list (whole list, so the bank learns nothing).
+  useEffect(() => {
+    if (slips.length === 0) return;
+    let live = true;
+    fetchRevocation(slips).then((m) => live && setRevocation(m), () => {});
+    return () => {
+      live = false;
+    };
+  }, [slips, revCheck]);
+
+  // The bank may revoke while the app is in the background: check again when it comes back.
+  useEffect(() => {
+    if (phase !== "unlocked") return;
+    const onVis = () => {
+      if (document.visibilityState === "visible") setRevCheck((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [phase]);
+
   // Mirrors `wallet` so doLock can wipe keys outside a state updater (StrictMode runs updaters twice).
   const walletRef = useRef<OpenWallet | null>(null);
   useEffect(() => {
@@ -149,6 +176,29 @@ export default function WalletApp() {
       setPendingRequest(null);
     }
     fetchIssuerInfo().then(setIssuer, (e) => setError(errText(e)));
+  }
+
+  /** Bank login, run `fn` with the session cookie, always log out. */
+  async function withBank<T>(username: string, password: string, fn: () => Promise<T>): Promise<T> {
+    await readJson(
+      await fetch("/api/bank/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) }),
+      "bank login",
+    );
+    try {
+      return await fn();
+    } finally {
+      await fetch("/api/bank/logout", { method: "POST" }).catch(() => {});
+    }
+  }
+
+  /** Check every new slip like a verifier would before keeping it. */
+  async function keepChecked(issued: Slip[]) {
+    const info = await fetchIssuerInfo();
+    setIssuer(info);
+    for (const s of issued) {
+      const c = checkSlip(s, info, { holder: wallet!.holder.publicKeys });
+      if (!c.ok) throw new Error(`Refused a ${s.body.type} slip that failed its checks.`);
+    }
   }
 
   if (phase === "loading") return <Shell><p className="text-neutral-500">Opening wallet…</p></Shell>;
@@ -237,7 +287,15 @@ export default function WalletApp() {
         <Unlocked
           shareSlot={
             share ? (
-              <ShareFlow wallet={wallet} slips={slips} initialRequest={share.initial} onClose={() => setShare(null)} />
+              <ShareFlow
+                wallet={wallet}
+                slips={slips}
+                initialRequest={share.initial}
+                onClose={() => {
+                  setShare(null);
+                  setRevCheck((n) => n + 1);
+                }}
+              />
             ) : (
               <button type="button" className={btnPrimary} disabled={!!busy} onClick={() => setShare({ initial: null })}>
                 Scan to share
@@ -251,46 +309,58 @@ export default function WalletApp() {
           meta={meta}
           passkeyAvail={passkeyAvail}
           onLock={doLock}
-          onGetSlips={(username, password) =>
+          revocation={revocation}
+          onRemoveSlip={(id) =>
+            run("Removing…", async () => {
+              await removeSlip(kv(), wallet, id);
+              setSlips(await listSlips(kv(), wallet));
+            })
+          }
+          onGetSlips={(username, password, coversThrough) =>
             run("Logging in to your bank…", async () => {
-              const missing = ISSUABLE_TYPES.filter(
-                (t) => !slips.some((s) => s.body.type === t && s.body.exp * 1000 > Date.now()),
+              // A slip the bank revoked (status list) counts as missing, so it is issued again.
+              const missing = ISSUE_REQUEST_TYPES.filter(
+                (t) => !slips.some((s) => s.body.type === t && s.body.exp * 1000 > Date.now() && revocation.get(s.id) !== true),
               );
               if (missing.length === 0) {
                 setNotice("You already hold every slip your bank offers.");
                 return;
               }
-              await readJson(
-                await fetch("/api/bank/login", {
+              const issued = await withBank(username, password, async () => {
+                setBusy("Bank is issuing your slips…");
+                const body = { holder: wallet.holder.publicKeys, types: missing, ...(missing.includes(INCOME_TYPE) ? { coversThrough } : {}) };
+                const res = await fetch("/api/issue", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+                return (await readJson<{ slips: Slip[] }>(res, "issue")).slips;
+              });
+              await keepChecked(issued);
+              const added = await saveSlips(kv(), wallet, issued);
+              setSlips(await listSlips(kv(), wallet));
+              setNotice(`Saved ${added} new slip${added === 1 ? "" : "s"}, encrypted on this phone.`);
+            })
+          }
+          onRefreshIncome={(username, password, current) =>
+            run("Logging in to your bank…", async () => {
+              const coversThrough = current.disclosures.find((d) => {
+                try {
+                  return decodeDisclosure(d)[1] === "coversThrough";
+                } catch {
+                  return false;
+                }
+              });
+              if (!coversThrough) throw new Error("This income slip has no coversThrough fact.");
+              const { slip } = await withBank(username, password, async () => {
+                setBusy("Bank is refreshing your income slip…");
+                const res = await fetch("/api/income/refresh", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ username, password }),
-                }),
-                "bank login",
-              );
-              try {
-                setBusy("Bank is issuing your slips…");
-                const { slips: issued } = await readJson<{ slips: Slip[] }>(
-                  await fetch("/api/issue", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ holder: wallet.holder.publicKeys, types: missing }),
-                  }),
-                  "issue",
-                );
-                // Check every slip like a verifier would before keeping it.
-                const info = await fetchIssuerInfo();
-                setIssuer(info);
-                for (const s of issued) {
-                  const c = checkSlip(s, info, { holder: wallet.holder.publicKeys });
-                  if (!c.ok) throw new Error(`Refused a ${s.body.type} slip that failed its checks.`);
-                }
-                const added = await saveSlips(kv(), wallet, issued);
-                setSlips(await listSlips(kv(), wallet));
-                setNotice(`Saved ${added} new slip${added === 1 ? "" : "s"}, encrypted on this phone.`);
-              } finally {
-                await fetch("/api/bank/logout", { method: "POST" }).catch(() => {});
-              }
+                  body: JSON.stringify({ slip: { body: current.body, seal: current.seal }, coversThrough }),
+                });
+                return readJson<{ slip: Slip }>(res, "income refresh");
+              });
+              await keepChecked([slip]);
+              await saveSlips(kv(), wallet, [slip]);
+              setSlips(await listSlips(kv(), wallet));
+              setNotice("Income slip refreshed. The bank revoked the old one; it stays here marked superseded (remove it, or present it to see it fail).");
             })
           }
           onAddPasskey={(pin) =>
@@ -456,7 +526,10 @@ function Unlocked({
   meta,
   passkeyAvail,
   onLock,
+  revocation,
+  onRemoveSlip,
   onGetSlips,
+  onRefreshIncome,
   onAddPasskey,
   onRemovePasskey,
   onReset,
@@ -469,7 +542,10 @@ function Unlocked({
   meta: WalletMeta | undefined;
   passkeyAvail: "no" | "unknown" | "yes";
   onLock: () => void;
-  onGetSlips: (username: string, password: string) => void;
+  revocation: Map<string, boolean | null>;
+  onRemoveSlip: (id: string) => void;
+  onGetSlips: (username: string, password: string, coversThrough: string) => void;
+  onRefreshIncome: (username: string, password: string, current: Slip) => void;
   onAddPasskey: (pin: string) => void;
   onRemovePasskey: () => void;
   onReset: () => void;
@@ -478,6 +554,24 @@ function Unlocked({
   const [password, setPassword] = useState<string>(DEMO_BANK_LOGIN.password);
   const [pin, setPin] = useState("");
   const pk = wallet.holder.publicKeys;
+  // Income slip months the bank can issue: April of the current FY .. last completed month.
+  // Picking an earlier month is the demo start for "Refresh income slip".
+  const lastMonth = lastCompletedMonth(new Date());
+  const incomeMonths = fyMonths(fyOfMonth(lastMonth)).filter((m) => m <= lastMonth);
+  const [coversThrough, setCoversThrough] = useState(lastMonth);
+  const newest = new Map<string, Slip>();
+  for (const s of slips) if (!newest.has(s.body.type) || newest.get(s.body.type)!.body.iat < s.body.iat) newest.set(s.body.type, s);
+  const income = newest.get(INCOME_TYPE);
+  const incomeCovers = income
+    ? (income.disclosures.map((d) => {
+        try {
+          return decodeDisclosure(d);
+        } catch {
+          return null;
+        }
+      }).find((d) => d?.[1] === "coversThrough")?.[2] as string | undefined)
+    : undefined;
+  const hasIncome = slips.some((s) => s.body.type === INCOME_TYPE && s.body.exp * 1000 > Date.now() && revocation.get(s.id) !== true);
   return (
     <div className="space-y-5">
       <section className="flex items-center justify-between gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
@@ -503,9 +597,27 @@ function Unlocked({
           <input className={input} aria-label="Bank password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </div>
         <p className="text-xs text-neutral-500">Demo login prefilled: {DEMO_BANK_LOGIN.username} / {DEMO_BANK_LOGIN.password}</p>
-        <button type="button" className={btnPrimary} disabled={!!busy || !username || !password} onClick={() => onGetSlips(username, password)}>
+        {!hasIncome && (
+          <label className="block text-sm text-neutral-600">
+            Income slip covers through
+            <select className={`${input} mt-1`} value={coversThrough} onChange={(e) => setCoversThrough(e.target.value)}>
+              {[...incomeMonths].reverse().map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                  {m === lastMonth ? " (latest)" : " (demo: refresh it later)"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button type="button" className={btnPrimary} disabled={!!busy || !username || !password} onClick={() => onGetSlips(username, password, coversThrough)}>
           Bank login &amp; get slips
         </button>
+        {income && incomeCovers && incomeCovers < lastMonth && (
+          <button type="button" className={btnSecondary} disabled={!!busy || !username || !password} onClick={() => onRefreshIncome(username, password, income)}>
+            Refresh income slip ({incomeCovers} → {lastMonth})
+          </button>
+        )}
       </section>
 
       <section className="space-y-3">
@@ -513,9 +625,21 @@ function Unlocked({
           My slips <span className="font-normal text-neutral-500">({slips.length})</span>
         </h2>
         {slips.length === 0 && <p className="text-sm text-neutral-500">No slips yet.</p>}
-        {slips.map((s) => (
-          <SlipCard key={s.id} slip={s} issuer={issuer} holder={pk} />
-        ))}
+        {slips.map((s) => {
+          const superseded = newest.get(s.body.type)?.id !== s.id;
+          const revoked = revocation.get(s.id);
+          return (
+            <SlipCard
+              key={s.id}
+              slip={s}
+              issuer={issuer}
+              holder={pk}
+              revoked={revoked}
+              superseded={superseded}
+              onRemove={superseded || revoked ? () => onRemoveSlip(s.id) : undefined}
+            />
+          );
+        })}
         {issuer && <p className="text-xs text-neutral-500">Seals checked on this phone against keys from /api/issuer/keys ({issuer.issuer}).</p>}
       </section>
 

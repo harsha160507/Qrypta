@@ -15,8 +15,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 2 Issuance | **Done** (2026-12-13) | 121 tests; see below |
 | 3 Wallet | **Done** (2026-12-13) | 200 tests; phone-checked on Android Chrome: passkey/PRF unlock, installed PWA, PIN, auto-lock |
 | 4 Presentation and verification | **Done** (2026-12-13) | 275 tests; phone-checked: camera scan over the tunnel, laptop QR → phone share → green with only 2 facts, replay refused |
-| 5 Revocation and income slip | Next | Start here: docs/build-phases.md "Phase 5"; carry-overs in "What phase 2 delivered" (`set_bit` bit order) and Gotchas (`isRevoked` hook + timeout) |
-| 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
+| 5 Revocation and income slip | **Done** (2026-12-14) | 400 tests; migration 002 applied; phone-checked: bands-only share, approval tap for amounts, incomplete warning, refresh, superseded slip red, revoke red |
+| 6 Fraud layer | Next | Rules engine can be built any time on synthetic events |
 | 7 Upgrade without KYC | Todo | |
 | 8 Deploy and quantum-safe transport | Todo | |
 | 9 Demo polish and rehearsal | Todo | |
@@ -46,7 +46,7 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `slips/issue-request.ts` strict validation; `slips/issue-handler.ts` (413/400/404/generic 500); `http/read-body.ts` `readBodyCapped` (reuse in `/v/[sessionId]`, `/api/reissue`).
 - Mock worker Ravi in `issuer/mock-workers.ts` (server-only); demo types AgeOver18, DrivingLicenceValid, IdentityVerified, BankAccountVerified, TTL 365 days.
 - `/issuer` page: throwaway demo holder keys (public halves only), issue, in-browser verifier checks.
-- Open for later phases: Phase 5: Postgres `set_bit` is LSB-first per byte, so revoke bit i with `set_bit(bits, (i>>3)*8 + (7-(i&7)), 1)`, atomically in SQL; decide whether `status.list` becomes a full URL. Status list "1" already has used indexes (next_index ≈ 98) from tests: harmless.
+- (Done in phase 5: LSB-first `set_bit` handled in SQL; `status.list` stays `"1"`.) Status list "1" already has used indexes (next_index ≈ 98) from tests: harmless.
 
 ### What phase 3 delivered
 - Mock bank login: `POST /api/bank/login` `{username, password}` (demo `ravi` / `pune-gig-2026`, `bank/demo-login.ts`, public on purpose), `POST /api/bank/logout`, `GET /api/bank/session`. Cookie `qrypta_bank`: HttpOnly, SameSite=Strict, `Path=/api`, 15 min, `Secure` when https or `X-Forwarded-Proto: https`. Token `v1.<payload>.<HMAC-SHA-256(SESSION_SECRET)>`, stateless (`bank/session.ts`, glue in `bank/session-server.ts`).
@@ -70,6 +70,18 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - Handlers (`session-handler.ts`, deps injected) + routes: `POST /api/sessions` (201 `{sessionId, pollToken, path, verifier, required, expiresAt}`), `GET /api/sessions/[sessionId]` (needs `X-Poll-Token`; pending/verifying/done+outcome/expired), `GET /v/[id]` (request JSON; 404/409 used/410 expired; a browser `Accept: text/html` gets 303 → `/wallet?request=/v/{id}`, so a phone camera app opening the QR lands in the wallet), `POST /v/[id]` (415 unless JSON, 413, 400, 404/409/410, else 200 `{result, detail}`). All `no-store`. Rate limits per client address (`http/client-key.ts`, moved from bank): create 30/10 min, present 30/10 min, reads+polls 1,200/10 min.
 - UI: `RequestQr` (`qrcode`, URL only + copy), `QrScanner` (`html5-qrcode` `Html5Qrcode`, `useBarCodeDetectorIfSupported` = native BarcodeDetector else bundled ZXing; dynamic import; StrictMode-safe), `DisclosurePicker` (requested facts preselected, nothing else selectable, "N other facts stay on your phone"), `VerifyResult` (green/red, per-check pass/FAIL/not run/phase 5, facts only when valid). `/verify`: pick platform, create QR, poll 1.5 s, "Same device? Open in wallet" link. `/wallet`: "Scan to share" (`ShareFlow.tsx`: scan or paste link → GET → pick → sign → POST → verdict); `?request=` handled after unlock and stripped from the address bar. Wallet accepts **same-origin** `/v/{22-char id}` links only.
 - No new deps (`qrcode` ^1.5.4, `html5-qrcode` ^2.3.9 already there). Verified: 275 tests; `next start` + script: bank login → real `/api/issue` → session → presentation 19.8 KB → valid, replay 409, poll shows only the 2 facts.
+
+### What phase 5 delivered
+- Migration `002_revocation.sql` (**not applied yet**; until it is, issuance fails on the new columns): `slips.worker_ref` (bank record id, never a name), `revoked_at`, `covers_through` (income only, month label, no amount). SQL functions, `service_role` only, not `security definer`: `revoke_status_index` (one UPDATE, `set_bit(bits, (i/8)*8 + (7 - i%8), 1)`), `revoke_slip(id, successor?)` → `revoked | not_found | already_superseded | already_revoked` (the last two only with a successor; nothing changes), `supersede_income(worker, new_id)` (locks and revokes every older live income slip, no cap).
+- `status.list` stays `"1"` (existing slips valid); it means `/api/status-list/1` on this origin. `status-list/publish.ts`: `pgBitPosition`, publisher (gzip+base64url, 2 s cache, revoke invalidates), `createStatusChecker` (whole list, 5 s timeout; any failure throws → `revoked`).
+- `slips/registry.ts` (`SlipRegistry` + `memoryIssuerStore()` mirroring the SQL), Supabase versions in `store.ts`; `slips/server.ts` `issuerGlobals()` on `globalThis`, `configureIssuerBackend()` for tests.
+- Routes: `GET /api/status-list/[listId]` (`max-age=5`), `POST /api/revoke {slipId}`, `GET /api/slips`, `POST /api/income/refresh`; all bank-session routes 401 → 415 → 413 → 400 (`http/bank-route.ts`); another worker's slip = 404. `/v/` POST passes `isRevoked`.
+- Income: months in IST; `buildIncomeClaims` → `fy, coversThrough, account`, per month `month_M_band` + `month_M_amount` (separate), `fyToDate_band` (₹50k bands to `5L+`), `monthsWithIncome`. Mock credits (`issuer/mock-transactions.ts`) Apr–Nov 2026 with excluded kinds; 1,51,450, 7 months.
+- `/api/issue` takes `IncomeRecordFY` + optional `coversThrough` (April .. last completed month of that FY; demo: `2026-10`), `exp` = end of next month; 409 if a live slip covers a later month; then `supersede_income` (a failure there is logged, slips still returned).
+- Refresh `{slip:{body,seal}, coversThrough: <disclosure>}`: own seal + disclosure in `_sd` + matches `covers_through`; 404 not yours; 409 expired / revoked / superseded / already current / FY complete; jumps to the last completed month (capped at March of the slip's FY); old slip revoked with `superseded_by`, else the new slip is withdrawn (409 race, 500 error).
+- Optional facts: `RequestedSlip.optional`, ≤ 32 names per slip; required must all be there, nothing outside required ∪ optional. Session optional cannot be promoted to required. Lender `quickcash-lending`: base facts required, 12 bands + 12 amounts optional.
+- Wallet: amounts gated by "Approve sharing exact amounts" (`presentation/selection.ts`), version select, income get/refresh buttons, superseded slip kept with Remove (demo step 6), status-list check on unlock / back in view / after a share; revoked slips count as missing. Verifier: status row pass/FAIL, `IncomeChart` with an "Incomplete: N months not shared" warning. `/issuer`: revoke per slip.
+- 400 tests (+125: phase5, phase5-adversarial, phase5-review). Live read of `GET /api/status-list/1` parses the real bytea.
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
@@ -163,7 +175,7 @@ Alert when score ≥ 70 (`ALERT_THRESHOLD`): red on verifier screen and `/operat
 ## Code map
 ```
 src/app/{issuer,wallet,verify,operator}/page.tsx   screens
-src/app/api/issue | revoke | status-list/[listId] | issuer/keys
+src/app/api/issue | revoke | slips | status-list/[listId] | issuer/keys
 src/app/api/reissue | reissue/challenge | income/refresh
 src/app/api/sessions | sessions/[sessionId] (verifier poll) | fraud/events | fraud/alerts | health
 src/app/api/bank/login | logout | session          mock bank login (session cookie for /api/issue)
@@ -171,24 +183,25 @@ src/app/v/[sessionId]/route.ts                      wallet ↔ verifier session 
 src/lib/types/slip.ts        shared types (single source of truth)
 src/lib/crypto/              canonical.ts, encoding.ts, hybrid.ts (double seal)
 src/lib/sd/disclosure.ts     salted-hash disclosures
-src/lib/status-list/         bitstring revocation
-src/lib/slips/               issue.ts, income.ts, check.ts (client-side slip checks)
+src/lib/status-list/         bitstring.ts (list), publish.ts (publisher, checker with timeout, pgBitPosition)
+src/lib/slips/               issue.ts, income.ts, check.ts (client-side slip checks + fetchRevocation), registry.ts (+ memory store),
+                             store.ts (Supabase, server-only), issue-handler.ts, revoke-handler.ts, income-refresh.ts, server.ts (globals)
 src/lib/presentation/        build.ts (wallet), verify.ts (verifier), message.ts (holder-proof bytes), request.ts (parsers),
-                             verifiers.ts (demo platforms), session-store.ts, session-handler.ts, session-server.ts (server-only)
-src/lib/http/                read-body.ts, rate-limit.ts, client-key.ts
+                             verifiers.ts (demo platforms), selection.ts (approval gate), session-store.ts, session-handler.ts, session-server.ts (server-only)
+src/lib/http/                read-body.ts, rate-limit.ts, client-key.ts, bank-route.ts (server-only)
 src/lib/wallet/              crypto.ts, storage.ts, keys.ts, passkey.ts, vault.ts (browser APIs; no server imports)
 src/lib/bank/                session.ts, session-server.ts (server-only), demo-login.ts
 src/lib/fraud/               fingerprint.ts, rules.ts
 src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
-src/lib/issuer/keys.ts       issuer secret keys, server-only
+src/lib/issuer/keys.ts       issuer secret keys, server-only; mock-workers.ts, mock-transactions.ts (server-only)
 src/components/              RequestQr, QrScanner, SlipCard, DisclosurePicker, VerifyResult, IncomeChart, AlertList
-supabase/migrations/         schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts)
+supabase/migrations/         001 schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts); 002 revocation
 scripts/                     generate-issuer-keys.ts, demo-stacking.ts, make-icons.mjs
 tests/                       Vitest
 ```
 
 ## Data rules
-- Never store raw Aadhaar, document images, names or claim values server-side. Only slip ids, hashes, status, pseudonymous log rows.
+- Never store raw Aadhaar, document images, names or claim values server-side. Only slip ids, hashes, status, pseudonymous log rows. One deliberate exception: `slips.covers_through` (income slip's last month, e.g. `2026-11`; a period like `expires_at`, never an amount or band).
 - Never commit `.env*` (except `.env.example`), `/keys/`, `*.pem`.
 - Service-role / secret key never in a `NEXT_PUBLIC_` variable or client code.
 
@@ -212,8 +225,13 @@ tests/                       Vitest
 - Chrome Safe Browsing flags `*.trycloudflare.com` wallet pages as "Dangerous site" (likely the bank login form with a prefilled password). A flagged page cannot use WebAuthn (error says "TLS certificate errors") or install as a PWA. Testing workaround: Safe Browsing → No protection, then back to Standard. Decided: keep the bank login form as it is (do not replace it with a one-tap button); phase 8's stable host is the planned fix, and demo phones may need the workaround.
 - `http/client-key.ts` trusts `X-Forwarded-For` when `cf-connecting-ip` is absent (spoofable rate limits off Cloudflare); phase 8: trust it only behind a known proxy.
 - Presentation sessions live in server memory: restarting `next dev`/`next start` drops open QRs (the /verify page then shows "expired"; create a new one). Hot reload keeps them (`globalThis`).
-- Phase 5: pass `isRevoked` to `handlePresent` in `src/app/v/[sessionId]/route.ts` (status-list download + bit check, wrapped in a timeout such as `AbortSignal.timeout(5000)` or the session hangs in `verifying`); a throw already fails closed. Phase 6: post the fraud event from `handlePresent` using `verifyPresentation`'s `slipIds`; `VerificationEvent.result` in fraud/rules.ts still lacks `bad_holder_proof` / `bad_disclosure`.
+- Phase 6: post the fraud event from `handlePresent` using `verifyPresentation`'s `slipIds`; `VerificationEvent.result` in fraud/rules.ts still lacks `bad_holder_proof` / `bad_disclosure`.
 - The verifier must never trust echoed `sessionId`/`nonce`/`verifierId` or a sent slip id: verify.ts compares the echoes and signs-checks a message rebuilt from the session record.
+- Route tests that hit `/v/` or the status list call `configureIssuerBackend(memoryIssuerStore())` first, or the status check goes to Supabase and fails closed as `revoked`.
+- Rows issued before migration 002 have `worker_ref = null` (and no `covers_through`): they still verify, but no worker can revoke or refresh them (404). After applying 002, delete the wallet and get slips again.
+- `/v/` does not download the status list over HTTP: it reads the in-process publisher, the same payload `GET /api/status-list/{id}` serves (this app is the only issuer). A separate verifier would fetch the URL instead.
+- Two slips with the same `iat` second tie in `matchRequest` (newest first); a refresh in the same second as its issue would pick arbitrarily. Real refreshes are seconds apart.
+- `LENDER_FY` is computed when `verifiers.ts` loads (server and browser each): across a month boundary on 1 April a stale /verify tab sends a list the server no longer accepts (400); reload the page.
 - Route tests that hit `/v/` set `ISSUER_ID` / `ISSUER_*_SK` in `beforeAll` (vitest isolates modules per file, so `issuerKeys()`'s cache starts empty).
 - Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo; phase 8 needs a stable host.
 - With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.

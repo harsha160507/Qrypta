@@ -15,7 +15,7 @@ export interface SessionDeps {
   now?: () => Date;
   /** Rate limit: false = refuse with 429. Omitted = no limit (tests). */
   allow?: () => boolean;
-  /** Phase 5 status-list hook, passed through to verifyPresentation. */
+  /** Status-list hook (slips/server.ts issuerGlobals().isRevoked), passed through to verifyPresentation. */
   isRevoked?: (ref: StatusRef) => Promise<boolean>;
 }
 
@@ -43,7 +43,7 @@ export interface CreatedSession {
   expiresAt: number;
 }
 
-/** POST /api/sessions. Body: { verifierId, required: [{type, claims}] }. */
+/** POST /api/sessions. Body: { verifierId, required: [{type, claims, optional?}] }. */
 export function handleCreateSession(rawBody: string, deps: Pick<SessionDeps, "store" | "allow">): HandlerResponse<CreatedSession> {
   if (byteLength(rawBody) > MAX_SESSION_REQUEST_BYTES) return err(413, "request body too large");
   const json = parseJson(rawBody);
@@ -59,10 +59,13 @@ export function handleCreateSession(rawBody: string, deps: Pick<SessionDeps, "st
   const req = parseRequired(required);
   if (!req.ok) return err(400, req.error);
   // A verifier may only ask for facts on its own list, so the name the wallet shows
-  // cannot be borrowed to ask for something else.
+  // cannot be borrowed to ask for something else. Facts it lists as optional stay optional.
   for (const r of req.value) {
     const allowed = verifier.request.find((a) => a.type === r.type);
-    if (!allowed || r.claims.some((c) => !allowed.claims.includes(c))) return err(400, `${verifier.id} may not ask for ${r.type}`.slice(0, 120));
+    const any = new Set([...(allowed?.claims ?? []), ...(allowed?.optional ?? [])]);
+    if (!allowed || r.claims.some((c) => !allowed.claims.includes(c)) || (r.optional ?? []).some((c) => !any.has(c))) {
+      return err(400, `${verifier.id} may not ask for ${r.type}`.slice(0, 120));
+    }
   }
   if (deps.allow && !deps.allow()) return err(429, "too many sessions; try again later");
 

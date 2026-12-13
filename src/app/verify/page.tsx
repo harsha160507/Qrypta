@@ -10,8 +10,23 @@ import type { CreatedSession, PollBody } from "@/lib/presentation/session-handle
 import type { SessionOutcome } from "@/lib/presentation/session-store";
 import { DEMO_VERIFIERS } from "@/lib/presentation/verifiers";
 import { readJson } from "@/lib/slips/check";
+import { needsSecondApproval, parseMonthClaim } from "@/lib/slips/income";
 
 const POLL_MS = 1500;
+
+/** Month facts are summarised ("12 month bands, 12 exact amounts (worker approves)"); others listed. */
+function optionalSummary(names: string[]): string {
+  const bands = names.filter((n) => parseMonthClaim(n)?.part === "band").length;
+  const amounts = names.filter((n) => needsSecondApproval(n)).length;
+  const rest = names.filter((n) => !parseMonthClaim(n));
+  return [
+    bands ? `${bands} month bands` : "",
+    amounts ? `${amounts} exact monthly amounts (only if the worker approves)` : "",
+    ...rest,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
 
 type View =
   | { kind: "idle" }
@@ -116,6 +131,11 @@ export default function VerifyPage() {
             {verifier.request.map((r) => (
               <li key={r.type}>
                 {SLIP_LABELS[r.type]}: <span className="font-mono text-xs">{r.claims.join(", ")}</span>
+                {r.optional && r.optional.length > 0 && (
+                  <span className="block pl-5 text-xs text-neutral-600">
+                    optional: {optionalSummary(r.optional)}
+                  </span>
+                )}
               </li>
             ))}
           </ul>

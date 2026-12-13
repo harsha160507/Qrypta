@@ -359,12 +359,14 @@ describe("issue request and handler gating", () => {
     ...over,
   });
 
-  it("rejects extra fields anywhere and income slips", () => {
+  it("rejects extra fields anywhere; income slips only with a well-formed coversThrough", () => {
     expect(parseIssueRequest({ holder, types: ["AgeOver18"] }).ok).toBe(true);
     expect(parseIssueRequest({ holder, types: ["AgeOver18"], workerId: "ravi" }).ok).toBe(false);
     expect(parseIssueRequest({ holder, types: ["AgeOver18"], claims: {} }).ok).toBe(false);
     expect(parseIssueRequest({ holder: { ...holder, name: "x" }, types: ["AgeOver18"] }).ok).toBe(false);
-    expect(parseIssueRequest({ holder, types: ["IncomeRecordFY"] }).ok).toBe(false);
+    expect(parseIssueRequest({ holder, types: ["IncomeRecordFY"] }).ok).toBe(true); // phase 5
+    expect(parseIssueRequest({ holder, types: ["IncomeRecordFY"], coversThrough: "2026-1" }).ok).toBe(false);
+    expect(parseIssueRequest({ holder, types: ["AgeOver18"], coversThrough: "2026-10" }).ok).toBe(false);
     expect(parseIssueRequest({ holder, types: ["AgeOver18", "AgeOver18"] }).ok).toBe(false);
     expect(parseIssueRequest({ holder, types: "AgeOver18" }).ok).toBe(false);
     expect(parseIssueRequest({ holder: { ed25519: holder.ed25519 }, types: ["AgeOver18"] }).ok).toBe(false); // classical-only holder

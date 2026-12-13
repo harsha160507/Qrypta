@@ -10,6 +10,7 @@ import { issuerPublicInfo } from "@/lib/issuer/keys";
 import { MAX_PRESENTATION_BYTES, SESSION_ID_RE } from "@/lib/presentation/request";
 import { handleGetRequest, handlePresent } from "@/lib/presentation/session-handler";
 import { presentationGlobals } from "@/lib/presentation/session-server";
+import { issuerGlobals } from "@/lib/slips/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,7 +47,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     store: g.store,
     issuer: issuerPublicInfo, // public keys only
     allow: () => g.presentLimiter.hit(clientKey(req)),
-    // Phase 5: isRevoked (status list). Until then the status check is reported as not run.
+    // Status list: whole list (the payload /api/status-list/{id} serves), decompressed, bit
+    // checked; 5 s timeout. Any failure fails closed as "revoked".
+    isRevoked: issuerGlobals().isRevoked,
   });
   return NextResponse.json(res.body, { status: res.status, headers: NO_STORE });
 }
