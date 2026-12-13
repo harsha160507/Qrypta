@@ -1,6 +1,8 @@
 // Shared slip types used by issuer, wallet and verifier (see docs/details.md §7.1).
 
 export type SealAlg = "Ed25519+ML-DSA-65" | "Ed25519";
+/** The `alg` of every slip issued with the double seal. */
+export const HYBRID_ALG = "Ed25519+ML-DSA-65" as const satisfies SealAlg;
 
 export type ClaimType =
   | "IdentityVerified"

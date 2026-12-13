@@ -1,0 +1,247 @@
+"use client";
+// Issue slips to a holder and check the result the way a verifier would.
+// Until the wallet exists (phase 3) the page makes throwaway demo holder keys in the
+// browser. Only the public halves are kept; the secret halves are dropped at once, so
+// slips issued here can never be presented (no holder proof is possible).
+import { useState } from "react";
+import { canonicalize } from "@/lib/crypto/canonical";
+import { utf8 } from "@/lib/crypto/encoding";
+import { generateHybridKeys, hybridVerify, publicKeysToB64u } from "@/lib/crypto/hybrid";
+import { decodeDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
+import { slipIdFromBody } from "@/lib/slips/id";
+import { ISSUABLE_TYPES, type IssuableType } from "@/lib/slips/issue-request";
+import type { HolderKeys, Slip } from "@/lib/types/slip";
+
+const TYPE_LABELS: Record<IssuableType, string> = {
+  AgeOver18: "Age over 18",
+  DrivingLicenceValid: "Driving licence valid",
+  IdentityVerified: "Identity verified (Aadhaar masked, last 4 only)",
+  BankAccountVerified: "Bank account verified (masked account)",
+};
+
+interface Checked {
+  slip: Slip;
+  sealsOk: boolean;
+  tamperedRejected: boolean;
+  disclosuresOk: boolean;
+  boundToHolder: boolean;
+  idOk: boolean;
+}
+
+interface IssuerInfo { issuer: string; alg: string; keys: Required<HolderKeys> }
+
+/** Parse a JSON response; on failure report the HTTP status and any server error text. */
+async function readJson<T>(res: Response, what: string): Promise<T> {
+  const text = await res.text();
+  let json: unknown = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* not JSON: e.g. a proxy error page */
+  }
+  if (!res.ok || json === null) {
+    const msg = json && typeof json === "object" && "error" in json ? String((json as { error: unknown }).error) : "unexpected response";
+    throw new Error(`${what} failed (HTTP ${res.status}): ${msg}`);
+  }
+  return json as T;
+}
+
+export default function IssueForm({ workers }: { workers: { id: string; displayName: string; city: string }[] }) {
+  const [workerId, setWorkerId] = useState(workers[0]?.id ?? "");
+  const [types, setTypes] = useState<Set<IssuableType>>(new Set(ISSUABLE_TYPES));
+  const [holder, setHolder] = useState<Required<HolderKeys> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [results, setResults] = useState<Checked[]>([]);
+  const [issuerInfo, setIssuerInfo] = useState<IssuerInfo | null>(null);
+
+  function toggle(t: IssuableType) {
+    setTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
+      return next;
+    });
+  }
+
+  function newHolderKeys() {
+    const keys = publicKeysToB64u(generateHybridKeys().pk) as Required<HolderKeys>;
+    setHolder(keys);
+    return keys;
+  }
+
+  async function issue() {
+    setBusy(true);
+    setError(null);
+    setResults([]);
+    try {
+      const holderKeys = holder ?? newHolderKeys();
+      const res = await fetch("/api/issue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workerId, holder: holderKeys, types: ISSUABLE_TYPES.filter((t) => types.has(t)) }),
+      });
+      const json = await readJson<{ slips: Slip[] }>(res, "issue");
+
+      // Check like a verifier: fetch the issuer's published keys, never trust embedded ones.
+      const info = await readJson<IssuerInfo>(await fetch("/api/issuer/keys"), "issuer keys");
+      setIssuerInfo(info);
+
+      setResults(
+        json.slips.map((slip) => {
+          const msg = utf8(canonicalize(slip.body));
+          const tampered = utf8(canonicalize({ ...slip.body, exp: slip.body.exp + 1 }));
+          return {
+            slip,
+            sealsOk: slip.body.iss === info.issuer && hybridVerify(msg, slip.seal, info.keys),
+            tamperedRejected: !hybridVerify(tampered, slip.seal, info.keys),
+            disclosuresOk:
+              slip.disclosures.length === slip.body._sd.length &&
+              slip.disclosures.every((d) => verifyDisclosure(d, slip.body._sd) !== null),
+            boundToHolder: slip.body.sub.ed25519 === holderKeys.ed25519 && slip.body.sub.mldsa65 === holderKeys.mldsa65,
+            idOk: slipIdFromBody(slip.body) === slip.id,
+          };
+        }),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-6 space-y-6">
+      <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+        <label className="block text-sm font-medium text-neutral-700" htmlFor="worker">Worker (KYC done)</label>
+        <select
+          id="worker"
+          className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2"
+          value={workerId}
+          onChange={(e) => setWorkerId(e.target.value)}
+        >
+          {workers.map((w) => (
+            <option key={w.id} value={w.id}>{w.displayName}, {w.city}</option>
+          ))}
+        </select>
+
+        <fieldset className="mt-5">
+          <legend className="text-sm font-medium text-neutral-700">Slips to issue</legend>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {ISSUABLE_TYPES.map((t) => (
+              <label key={t} className="flex items-start gap-2 rounded-lg border border-neutral-200 px-3 py-2 hover:bg-neutral-50">
+                <input type="checkbox" className="mt-1" checked={types.has(t)} onChange={() => toggle(t)} />
+                <span>
+                  <span className="block font-mono text-sm">{t}</span>
+                  <span className="block text-xs text-neutral-500">{TYPE_LABELS[t]}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="mt-5 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="font-medium">Demo holder keys</div>
+          <p className="mt-1 text-amber-800">
+            The wallet arrives in phase 3. For now this page generates a throwaway Ed25519 + ML-DSA-65 key pair in the
+            browser and binds the slips to it.
+          </p>
+          {holder && (
+            <p className="mt-2 break-all font-mono text-xs">
+              ed25519 {holder.ed25519}
+              <br />
+              mldsa65 {holder.mldsa65.slice(0, 48)}… ({Math.floor((holder.mldsa65.length * 3) / 4)} bytes)
+            </p>
+          )}
+          <button type="button" className="mt-2 text-xs underline" onClick={newHolderKeys}>
+            {holder ? "Generate new demo keys" : "Generate demo keys now"}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={busy || types.size === 0 || !workerId}
+          onClick={issue}
+          className="mt-5 w-full rounded-lg bg-neutral-900 px-4 py-2.5 font-medium text-white disabled:opacity-40"
+        >
+          {busy ? "Issuing…" : `Issue ${types.size} slip${types.size === 1 ? "" : "s"}`}
+        </button>
+        {error && <p className="mt-3 text-sm text-red-700">Error: {error}</p>}
+      </section>
+
+      {issuerInfo && (
+        <p className="text-xs text-neutral-500">
+          Checked against keys from <code>/api/issuer/keys</code>: issuer <code>{issuerInfo.issuer}</code>, {issuerInfo.alg}
+        </p>
+      )}
+
+      {results.map((r) => (
+        <SlipResult key={r.slip.id} r={r} />
+      ))}
+    </div>
+  );
+}
+
+function Check({ ok, label }: { ok: boolean; label: string }) {
+  return (
+    <li className={ok ? "text-emerald-700" : "text-red-700"}>
+      {ok ? "✓" : "✗"} {label}
+    </li>
+  );
+}
+
+function SlipResult({ r }: { r: Checked }) {
+  const { slip } = r;
+  const allOk = r.sealsOk && r.tamperedRejected && r.disclosuresOk && r.boundToHolder && r.idOk;
+  return (
+    <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className="font-mono text-lg font-semibold">{slip.body.type}</h2>
+        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${allOk ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>
+          {allOk ? "seals verify" : "check failed"}
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-neutral-500">
+        id <span className="font-mono">{slip.id}</span> · status list {slip.body.status.list} #{slip.body.status.index} · expires{" "}
+        {new Date(slip.body.exp * 1000).toLocaleDateString()}
+      </p>
+
+      <ul className="mt-3 space-y-0.5 text-sm">
+        <Check ok={r.sealsOk} label="Both issuer seals verify (Ed25519 and ML-DSA-65)" />
+        <Check ok={r.tamperedRejected} label="A tampered copy (exp + 1 s) is rejected" />
+        <Check ok={r.disclosuresOk} label="Every disclosure hashes into _sd" />
+        <Check ok={r.boundToHolder} label="Bound to the demo holder keys (sub)" />
+        <Check ok={r.idOk} label="Slip id = SHA-256 of the canonical body" />
+      </ul>
+
+      <h3 className="mt-4 text-sm font-medium text-neutral-700">Disclosures (held only by the wallet)</h3>
+      <table className="mt-1 w-full text-sm">
+        <tbody>
+          {slip.disclosures.map((d) => {
+            const [, name, value] = decodeDisclosure(d);
+            return (
+              <tr key={d} className="border-t border-neutral-100">
+                <td className="py-1 pr-3 font-mono text-neutral-600">{name}</td>
+                <td className="py-1 font-mono">{JSON.stringify(value)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      <details className="mt-3">
+        <summary className="cursor-pointer text-sm text-neutral-600">Signed body and seal</summary>
+        <pre className="mt-2 max-h-80 overflow-auto rounded-lg bg-neutral-900 p-3 text-xs text-neutral-100">
+          {JSON.stringify(
+            {
+              body: { ...slip.body, sub: { ed25519: slip.body.sub.ed25519, mldsa65: `${slip.body.sub.mldsa65?.slice(0, 32)}…` } },
+              seal: { ed25519: slip.seal.ed25519, mldsa65: `${slip.seal.mldsa65?.slice(0, 32)}… (3,309 bytes)` },
+            },
+            null,
+            2,
+          )}
+        </pre>
+      </details>
+    </section>
+  );
+}

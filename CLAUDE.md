@@ -12,8 +12,8 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 |---|---|---|
 | 0 Setup and HTTPS | **Done** (2026-12-13) | Supabase tables live with RLS, `.env.local` filled, tunnel verified on phone and laptop |
 | 1 Crypto core | **Done** (2026-12-13) | 33 tests; see below |
-| 2 Issuance | Next | Run `npm run -s keys:issuer`, paste into `.env.local` |
-| 3 Wallet | Todo | |
+| 2 Issuance | **Done** (2026-12-13) | 121 tests; see below |
+| 3 Wallet | Next | Must also gate `POST /api/issue` with mock bank login |
 | 4 Presentation and verification | Todo | Unlocks demo step 2 |
 | 5 Revocation and income slip | Todo | |
 | 6 Fraud layer | Todo | Rules engine can be built any time on synthetic events |
@@ -37,6 +37,16 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `sd/disclosure.ts`: `makeDisclosure` (rejects non-JSON values), `decodeDisclosure`, `hashDisclosure`, `verifyDisclosure(encoded, _sd)` → disclosure or null.
 - `status-list/bitstring.ts`: 131072-bit default, MSB-first per byte (W3C); `compress`/`decompress` are **async**; out-of-range index throws `RangeError` (phase 4 must treat a throw as failure); 8 MiB decompression cap.
 - `scripts/generate-issuer-keys.ts`: prints `ISSUER_ED25519_SK`, `ISSUER_MLDSA65_SK` (both 32-byte **seeds**) and `FRAUD_FINGERPRINT_KEY` to stdout; public keys to stderr. Phase 2 `issuer/keys.ts` must derive pairs with `hybridKeysFromSeeds`.
+
+### What phase 2 delivered
+- `issuer/keys.ts` (server-only): `issuerKeys()`, `issuerSecretKeys()`, `issuerPublicInfo()`; seeds from env via `hybridKeysFromSeeds`. Shared alg constant `HYBRID_ALG` in `types/slip.ts`.
+- `slips/issue.ts`: `buildBody({..., _sd})` + `sealBody(body, sk)` (phase 7 re-seal reuses these), `buildSlip`, `issueSlips` (allocate once, seal all in memory, one all-or-nothing insert). `_sd` sorted.
+- Slip id = base64url(SHA-256(canonical body)) (`slips/id.ts`); wallet/verifier must recompute it, never trust a sent id. Phase 6 fingerprints this id.
+- `slips/store.ts` (server-only): status list id `"1"`, bits in `status_lists.bits` bytea (hex `\x..` via supabase-js); `allocateStatusIndexes(n)` = compare-and-swap on `next_index` with jittered backoff. Rows: id, type, holder keys, status list/index, alg, dates. No claim values.
+- `slips/issue-request.ts` strict validation; `slips/issue-handler.ts` (413/400/404/generic 500); `http/read-body.ts` `readBodyCapped` (reuse in `/v/[sessionId]`, `/api/reissue`).
+- Mock worker Ravi in `issuer/mock-workers.ts` (server-only); demo types AgeOver18, DrivingLicenceValid, IdentityVerified, BankAccountVerified, TTL 365 days.
+- `/issuer` page: throwaway demo holder keys (public halves only), issue, in-browser verifier checks.
+- Open for later phases: phase 3 gates `/api/issue` (session-bound workerId, rate limit). Phase 5: Postgres `set_bit` is LSB-first per byte, so revoke bit i with `set_bit(bits, (i>>3)*8 + (7-(i&7)), 1)`, atomically in SQL; decide whether `status.list` becomes a full URL. Status list "1" already has used indexes (next_index ≈ 98) from tests: harmless.
 
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
