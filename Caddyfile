@@ -4,7 +4,8 @@
 # reload with `sudo systemctl reload caddy`, never a bare `caddy reload`).
 # Caddy built with Go 1.24+ negotiates the hybrid post-quantum key exchange X25519MLKEM768
 # by default: check with `npm run check:caddy` and `npm run check:tls -- <host>`.
-# Local smoke test without a domain: Caddyfile.local. Full runbook: docs/deploy.md.
+# Not used: Qrypta runs locally (docs/setup.md); kept for anyone serving it on a real hostname.
+# Local check without a domain: Caddyfile.local.
 {
 	# Optional: an address Let's Encrypt can write to about the certificate.
 	# email you@example.com

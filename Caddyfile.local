@@ -1,4 +1,4 @@
-# Local smoke test of the production setup, no domain needed (docs/deploy.md, "Local smoke test"):
+# Local HTTPS with the hybrid X25519MLKEM768 key exchange, no domain needed (docs/setup.md, section 5):
 #   npm run build && npm run start:prod
 #   caddy run --config Caddyfile.local --adapter caddyfile
 #   npm run check:tls -- localhost:8443 --insecure

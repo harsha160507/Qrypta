@@ -2,7 +2,7 @@
 
 Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, TypeScript) app holds the issuer, wallet, verifier and fraud-operator screens plus the backend API routes. Solo hackathon build (track: FinTech, Fraud & Financial Security).
 
-- Full design: [docs/details.md](docs/details.md). Build plan: [docs/build-phases.md](docs/build-phases.md). Setup: [docs/setup.md](docs/setup.md).
+- Full design: [docs/details.md](docs/details.md). Build plan: [docs/build-phases.md](docs/build-phases.md). Run locally (no hosting; the guide for repo viewers): [docs/setup.md](docs/setup.md).
 - Next.js 16 conventions: [AGENTS.md](AGENTS.md) (written by `next dev` itself; keep it) and `node_modules/next/dist/docs/`.
 - This file is the working brief: everything needed to build without rereading details.md. details.md wins if they disagree.
 
@@ -18,7 +18,7 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 5 Revocation and income slip | **Done** (2026-12-14) | 400 tests; migration 002 applied; phone-checked: bands-only share, approval tap for amounts, incomplete warning, refresh, superseded slip red, revoke red |
 | 6 Fraud layer | **Done** (2026-12-14) | 474 tests; migration 003 applied; stacking script → critical alert on `/operator` checked on Supabase; phone-checked: fraud note on share, revoked replay red on `/verify` and `/operator` |
 | 7 Upgrade without KYC | **Done** (2026-12-14) | 535 tests; no migration; live-checked on Supabase: legacy issue → swapped keys 403 → upgrade (2 seals) → second upgrade 409 → old bit set in `/api/status-list/1`; phone-checked on Android Chrome (production build over the tunnel, 585 tests green): empty wallet → classical-only slips (1 seal) → swapped keys refused → upgrade 2 slips (2 seals, mock SMS logged) → SwiftDrop share green; server side: old rows revoked with `superseded_by`, new rows hybrid, nonces used, old bits set and new bits clear |
-| 8 Deploy and quantum-safe transport | **Code done** (2026-12-14), Azure VM deploy + DevTools + phone check pending | 585 tests; no migration; local smoke test (Caddy v2.11.9 / Go 1.26.0, `tls internal`): X25519MLKEM768 via `check:tls` and `openssl s_client`, `/api/health` through Caddy, spoofed XFF ignored; next: Azure VM per docs/deploy.md (free cloudapp.azure.com hostname, no domain needed) |
+| 8 Quantum-safe transport (local) | **Done** (2026-12-14) | 585 tests; no migration; **no hosting** (decided 2026-12-14: repo viewers run it locally, docs/setup.md; Azure deploy and docs/deploy.md dropped); local Caddy check (Caddy v2.11.9 / Go 1.26.0, `Caddyfile.local`, `tls internal`): X25519MLKEM768 via `check:tls` and `openssl s_client`, `/api/health` through Caddy, spoofed XFF ignored |
 | 9 Demo polish and rehearsal | Todo | |
 
 Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
@@ -113,7 +113,7 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `GET /api/reissue/challenge`: after the per-address 60/10 min, a global `challengeGlobalLimiter`, `CHALLENGE_GLOBAL_LIMIT` = 3,000/10 min (≤ 18,000 rows/h); per-address refusals do not use the global budget. Both 429s send `Retry-After` = ceil(seconds until that limiter's window ends).
 - Operator auth: `OPERATOR_TOKEN` (≥ 32 chars, `MIN_OPERATOR_TOKEN_LENGTH`) on `GET /api/fraud/alerts`, `Authorization: Bearer` (parsed `/^Bearer\s+(\S+)$/i`, same for the member token); `checkOperatorAccess` 503 (unset/short/any whitespace: `tokenConfigured` needs `/^\S{32,}$/`, same for `FRAUD_MEMBER_TOKEN`; dev too: fail closed) → 429 (600/10 min/address, counted before the token) → 401; `safeEqual` compare. `/operator` asks for the token once (validated at submit: printable ASCII, ≥ 32), keeps it in `sessionStorage` (`qrypta-operator-token`), forgets it on 401 or if the stored value is invalid, "Forget token" link. `demo:stacking` sends it (tsx `--env-file-if-exists=.env.local`); on 401/503 it reads the last lender's verifier poll (`outcome.fraud`) instead, prints "Alert raised; open /operator …" and exits 0.
 - `npm run check:tls -- <host[:port]|url> [--insecure] [--ca file]` (`scripts/check-tls.ts`): Node `tls` handshake offering `X25519MLKEM768:X25519:P-256`, reports `getEphemeralKeyInfo().name`, exit 1 unless X25519MLKEM768 over TLS 1.3; then a classical-only handshake (info). Needs Node with OpenSSL 3.5 (here Node 26.8.2 / OpenSSL 3.5.8); `openssl s_client -groups X25519MLKEM768` fallback documented. `npm run check:caddy [-- <bin>]` parses `caddy build-info` → PASS if Go ≥ 1.24.
-- `deploy/qrypta.service` (systemd, system user `qrypta` with home `/var/lib/qrypta` (npm cache only), app in `/opt/qrypta` (created empty with `install -d -o qrypta -g qrypta -m 755`, then `sudo -u qrypta git clone`), `ExecStart=/usr/bin/node /opt/qrypta/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000`, `NEXT_TELEMETRY_DISABLED=1`, `EnvironmentFile=/etc/qrypta/qrypta.env`, hardened, `ReadWritePaths=-/opt/qrypta/.next/cache`). Caddy reads `/opt/qrypta/Caddyfile` + `deploy/qrypta.caddy` in place (755 dirs, 644 files); reload only via `sudo systemctl reload caddy`, `deploy/caddy-override.conf` (drop-in for the packaged `caddy.service`: `--environ --config /opt/qrypta/Caddyfile`, `EnvironmentFile=/etc/qrypta/caddy.env`), `deploy/caddy.env.example`. Runbook `docs/deploy.md` (local smoke test, DNS grey cloud, ufw 22/80/443, Node, env table, build, Caddy apt + Go check, check:tls + DevTools, §7.8 phone checklist, hotspot, troubleshooting).
+- Server-only files, **unused** since the no-hosting decision, kept for reference: production `Caddyfile` (`{$QRYPTA_HOST}`, Let's Encrypt), `deploy/qrypta.service` (systemd), `deploy/caddy-override.conf`, `deploy/caddy.env.example`. `deploy/qrypta.caddy` is still used by `Caddyfile.local`. Viewer guide: `docs/setup.md` (Supabase + migrations 001–003, `keys:issuer`, tunnel, section 5 = local Caddy TLS check).
 - `/api/health` → `phase: 8`; `poweredByHeader: false`; `Caddyfile.local` binds 127.0.0.1 / ::1 only.
 - Tests: `tests/phase8.test.ts` (14) + `tests/phase8-adversarial.test.ts` (35); phase 6 alerts-route tests now send the operator token.
 
@@ -123,7 +123,7 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - Selective disclosure: hand-written salted-hash, SD-JWT style (~100 lines). No SD-JWT library.
 - Revocation: bitstring status list, downloaded whole by verifiers (issuer never learns who checks what).
 - Storage: Supabase (Postgres) via plain `@supabase/supabase-js`. Wallet data stays on the phone in IndexedDB (`idb-keyval`), encrypted.
-- Transport: dev = Cloudflare tunnel; demo = Caddy (Go 1.24+ build negotiates hybrid X25519MLKEM768 by default).
+- Transport: Cloudflare tunnel for the phone; quantum-safe TLS shown locally with Caddy (`Caddyfile.local`; Go 1.24+ build negotiates hybrid X25519MLKEM768 by default). No hosting: whoever clones the repo runs it locally.
 - Fraud: explainable rules in one TypeScript file; optional logistic regression later, same route.
 
 ## Actors
@@ -234,8 +234,8 @@ src/lib/issuer/keys.ts       issuer secret keys, server-only; mock-workers.ts, m
 src/components/              RequestQr, QrScanner, SlipCard, DisclosurePicker, VerifyResult, IncomeChart, AlertList
 supabase/migrations/         001 schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts); 002 revocation; 003 fraud
 scripts/                     generate-issuer-keys.ts, demo-stacking.ts, fraud-cleanup.ts, make-icons.mjs, check-tls.ts, check-caddy.ts
-Caddyfile, Caddyfile.local   production (QRYPTA_HOST) / local smoke test (tls internal); both import deploy/qrypta.caddy
-deploy/                      qrypta.caddy (shared snippet), qrypta.service, caddy-override.conf, caddy.env.example
+Caddyfile.local, Caddyfile   local HTTPS check (tls internal) / unused real-hostname version; both import deploy/qrypta.caddy
+deploy/                      qrypta.caddy (shared snippet, used); qrypta.service, caddy-override.conf, caddy.env.example (unused, kept for reference)
 tests/                       Vitest
 ```
 
@@ -260,7 +260,7 @@ tests/                       Vitest
 - `WebAuthn create/get` need a fresh user gesture on iOS Safari: start the passkey call first in a click handler, before PBKDF2 or fetches.
 - Bank session tokens are stateless: logout clears the cookie only; a copied token stays valid until `exp` (15 min).
 - Open `/verify` on the **same tunnel host** as the phone's wallet: a QR built on `localhost` is unreachable from the phone (the page warns). A camera app opening the QR in a browser without the wallet (e.g. iOS Safari vs the installed PWA) only shows a hint: scan from inside the wallet.
-- Chrome Safe Browsing flags `*.trycloudflare.com` wallet pages as "Dangerous site" (likely the bank login form with a prefilled password). A flagged page cannot use WebAuthn (error says "TLS certificate errors") or install as a PWA. Testing workaround: Safe Browsing → No protection, then back to Standard. Decided: keep the bank login form as it is (do not replace it with a one-tap button); the phase 8 own-domain host is the planned fix (not yet verified), and demo phones may need the workaround.
+- Chrome Safe Browsing flags `*.trycloudflare.com` wallet pages as "Dangerous site" (likely the bank login form with a prefilled password). A flagged page cannot use WebAuthn (error says "TLS certificate errors") or install as a PWA. Testing workaround: Safe Browsing → No protection, then back to Standard. Decided: keep the bank login form as it is (do not replace it with a one-tap button); there is no hosted domain (no-hosting decision), so demo phones may need the workaround.
 - Presentation sessions live in server memory: restarting `next dev`/`next start` drops open QRs (the /verify page then shows "expired"; create a new one). Hot reload keeps them (`globalThis`).
 - Migration 003 is applied on the live Supabase (safe to re-run). On a fresh database apply 001–003 in order; `FRAUD_LOG=memory` keeps the fraud log in process instead (lost on restart).
 - `demo:stacking` makes 15 sessions + 15 presentations from one address: the 30/10 min limits allow two runs per 10 min (restart the server to reset). Each run issues a new slip, so runs do not add up.
@@ -277,14 +277,13 @@ tests/                       Vitest
 - Two slips with the same `iat` second tie in `matchRequest` (newest first); a refresh in the same second as its issue would pick arbitrarily. Real refreshes are seconds apart.
 - `LENDER_FY` is computed when `verifiers.ts` loads (server and browser each): across a month boundary on 1 April a stale /verify tab sends a list the server no longer accepts (400); reload the page.
 - Route tests that hit `/v/` set `ISSUER_ID` / `ISSUER_*_SK` in `beforeAll` (vitest isolates modules per file, so `issuerKeys()`'s cache starts empty).
-- Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo; phase 8 needs a stable host.
+- Wallet data, passkey (RP ID) and the installed PWA are per origin: a new quick-tunnel URL = a new empty wallet. Keep one tunnel running through phone testing and the demo.
 - Phase 7 demo start: an **empty** wallet → "Demo: add last year's classical-only slips" → Upgrade → then "Bank login & get slips" for the rest. Seeding after hybrid slips of the same types are held leaves two live hybrid slips per type (the older shows "superseded" in the wallet but the bank has not revoked it).
 - `/api/issue/legacy` is a demo seed, not a production route; it uses 1 of Ravi's 10 `/api/issue` calls per 10 min.
 - `REISSUE_CLASSICAL_CUTOFF` is read when the reissue globals are first built: restart the server after changing it.
 - A refused upgrade before the nonce step (cutoff, seal, issuer, stale, registry state) leaves the nonce unused; one refused at a signature uses it up (fetch a new challenge).
-- `TRUSTED_PROXY` must match what is in front: `caddy` on the Azure VM, `cloudflare` with `npm run tunnel`, empty on plain localhost. Wrong/empty behind a proxy = every visitor shares one rate-limit bucket (429s for all). `caddy`/`cloudflare` are only safe while the app port is reachable through that proxy alone (`start:prod` binds 127.0.0.1; `next dev` binds 0.0.0.0, so the LAN could spoof `CF-Connecting-IP` in dev).
-- `OPERATOR_TOKEN` unset = `/operator` and `GET /api/fraud/alerts` answer 503, in dev too. `demo:stacking` against the Azure VM prints the alert only if the laptop's `.env.local` has the **same** `OPERATOR_TOKEN` as the server; otherwise (401/503) it says "Alert raised; open /operator" (checked via the last lender's poll) and exits 0.
-- On the Azure VM a bare `caddy reload` has no `QRYPTA_HOST` and fails ("unrecognized global option" / "server block without any key is global configuration"): always `sudo systemctl reload caddy`.
+- `TRUSTED_PROXY` must match what is in front: `caddy` behind `Caddyfile.local`, `cloudflare` with `npm run tunnel`, empty on plain localhost. Wrong/empty behind a proxy = every visitor shares one rate-limit bucket (429s for all). `caddy`/`cloudflare` are only safe while the app port is reachable through that proxy alone (`start:prod` binds 127.0.0.1; `next dev` binds 0.0.0.0, so the LAN could spoof `CF-Connecting-IP` in dev).
+- `OPERATOR_TOKEN` unset = `/operator` and `GET /api/fraud/alerts` answer 503, in dev too. `demo:stacking` prints the alert only if `.env.local` has the server's `OPERATOR_TOKEN`; otherwise (401/503) it says "Alert raised; open /operator" (checked via the last lender's poll) and exits 0.
 - IPv6 clients share one rate-limit bucket per /64; a full limiter table sends newcomers to one shared overflow bucket (a flood of fresh addresses can 429 other newcomers, never earlier visitors).
 - Caddy: the global options block must be the first block, before `import deploy/qrypta.caddy` (`Caddyfile.local`). `import` paths resolve relative to the Caddyfile's folder (checked), so the systemd override can run from any cwd. Never add HSTS to the localhost site (it would pin http://localhost:3000 dev to https in that browser).
 - With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.
@@ -300,7 +299,7 @@ Commits go directly to `main` on https://github.com/harsha160507/Qrypta, authore
 - `npm run tunnel`: Cloudflare quick tunnel (https) to the dev server, for phone testing
 - `npm test`: Vitest
 - `npm run build` / `npm start`: production build and server
-- `npm run start:prod`: production server on 127.0.0.1:3000 only (behind Caddy; docs/deploy.md)
+- `npm run start:prod`: production server on 127.0.0.1:3000 only (behind `Caddyfile.local`; docs/setup.md section 5)
 - `npm run check:tls -- <host> [--insecure]`: negotiated TLS group, PASS on X25519MLKEM768; `npm run check:caddy [-- <bin>]`: Caddy built with Go ≥ 1.24
 - `npm run keys:issuer`: generate issuer keys (phase 1)
 - `npm run demo:stacking [-- <base url>]`: loan-stacking demo against a running server (phase 6)

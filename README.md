@@ -25,18 +25,22 @@ src/lib/wallet/     IndexedDB storage, holder keys, passkey unlock
 src/lib/fraud/      fingerprint + rules engine
 supabase/           SQL schema
 scripts/            issuer key generation, stacking demo
-Caddyfile           HTTPS with hybrid X25519MLKEM768 (Caddyfile.local: local smoke test)
-deploy/             shared Caddy snippet, systemd units, Caddy env example
+Caddyfile.local     local HTTPS with hybrid X25519MLKEM768 (Caddyfile: same for a real hostname)
+deploy/             shared Caddy snippet (plus unused server units)
 ```
 
-## Setup
+## Run it locally
 
-Step by step (Supabase, HTTPS on the phone via a Cloudflare tunnel): [docs/setup.md](docs/setup.md).
+Qrypta is not hosted anywhere: clone the repo and run it on your own computer, with your own free
+Supabase project and your own issuer keys. Step by step (Supabase, keys, HTTPS on the phone via a
+Cloudflare tunnel): [docs/setup.md](docs/setup.md).
 
 ```
 npm install
-cp .env.example .env.local     # fill in Supabase + run `npm run keys:issuer`
-npm run dev
+cp .env.example .env.local     # fill in Supabase, then paste the output of `npm run keys:issuer`
+npm run dev                    # http://localhost:3000
+npm run tunnel                 # optional: https address for the phone (passkeys, camera)
 ```
 
-Production demo: `npm run build && npm run start:prod` (127.0.0.1:3000) behind Caddy on an Azure VM (free `*.cloudapp.azure.com` hostname), with the hybrid X25519MLKEM768 key exchange. Runbook: [docs/deploy.md](docs/deploy.md); check with `npm run check:caddy` and `npm run check:tls -- <host>`.
+Optional: see the hybrid post-quantum key exchange X25519MLKEM768 by running the app behind Caddy on the
+laptop (`Caddyfile.local`, `npm run check:tls -- localhost:8443 --insecure`): [docs/setup.md](docs/setup.md), section 5.

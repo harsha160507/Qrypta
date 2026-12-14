@@ -1,7 +1,7 @@
-# systemd unit for the Next.js production server (docs/deploy.md, step 6).
+# systemd unit for the Next.js production server (not used: Qrypta runs locally, see docs/setup.md; kept for reference).
 # Install: sudo cp deploy/qrypta.service /etc/systemd/system/ && sudo systemctl enable --now qrypta
 # Listens on 127.0.0.1:3000 only (same as npm run start:prod); Caddy is the only way in.
-# Layout (docs/deploy.md, step 4): system user `qrypta` with home /var/lib/qrypta (npm cache),
+# Layout: system user `qrypta` with home /var/lib/qrypta (npm cache),
 # app checked out in /opt/qrypta (owned by qrypta, mode 755), settings in /etc/qrypta/qrypta.env.
 [Unit]
 Description=Qrypta (Next.js production server, loopback only)

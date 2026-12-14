@@ -27,7 +27,7 @@ try {
     const [maj, min] = [Number(go[1]), Number(go[2])];
     const ok = maj > MIN[0] || (maj === MIN[0] && min >= MIN[1]);
     console.log(`built with:    go${go[1]}.${go[2]}${go[3] ? `.${go[3]}` : ""}`);
-    console.log(ok ? "PASS: Go >= 1.24, X25519MLKEM768 is on by default." : "FAIL: Go older than 1.24; install a newer Caddy (docs/deploy.md).");
+    console.log(ok ? "PASS: Go >= 1.24, X25519MLKEM768 is on by default." : "FAIL: Go older than 1.24; install a newer Caddy (docs/setup.md, section 5).");
     if (!ok) process.exitCode = 1;
   }
 } catch (e) {

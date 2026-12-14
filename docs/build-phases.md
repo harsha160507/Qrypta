@@ -171,16 +171,16 @@ Files: [src/lib/wallet/](../src/lib/wallet/), [src/app/wallet/page.tsx](../src/a
 
 ---
 
-## Phase 8: Deploy and quantum-safe transport
+## Phase 8: Quantum-safe transport (local)
 
-**Goal:** demo step 7, and a stable setup for the presentation.
+**Goal:** demo step 7. No hosting: the project is run locally by whoever clones it ([setup.md](setup.md)).
 
-- `next build && next start` behind Caddy, using the [Caddyfile](../Caddyfile) with the real hostname.
+- `next build && next start` behind Caddy on the laptop, using [Caddyfile.local](../Caddyfile.local) (`tls internal`).
 - Check Caddy's version is built with Go 1.24 or later.
-- Open the site in Chrome, DevTools → Security, confirm the key exchange is `X25519MLKEM768`.
-- Run every demo step on the deployed setup, from the demo phone, on the venue's kind of network (mobile hotspot as a backup).
+- `npm run check:tls -- localhost:8443 --insecure` (or Chrome DevTools → Security) shows the key exchange `X25519MLKEM768`.
+- The phone runs the demo through the Cloudflare tunnel to the production build (`npm run build && npm start`).
 
-**Done when:** the full demo runs on the deployed build and DevTools shows the hybrid key exchange.
+**Done when:** the local Caddy check shows the hybrid key exchange.
 
 ---
 
