@@ -102,7 +102,7 @@ Notes:
 - Test passkeys and the camera through the tunnel address. `localhost` works on the laptop but not on the phone.
 - **Set `TRUSTED_PROXY=cloudflare` in `.env.local` while tunnelling** (and restart `npm run dev`), so rate limits count each visitor's real address (`CF-Connecting-IP`). Empty = no forwarded header is trusted and every visitor shares one rate-limit bucket, so the phone and laptop use up each other's limits.
 - **Set `OPERATOR_TOKEN`** (at least 32 characters, no spaces: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`) to use `/operator`; the page asks for it once per tab. Without it the dashboard answers 503.
-- The tunnel is for development only. The final demo runs behind Caddy on your own domain: see [deploy.md](deploy.md) (phase 8).
+- The tunnel is for development only. The final demo runs behind Caddy on an Azure VM: see [deploy.md](deploy.md) (phase 8).
 
 ## Phase 0 is done when
 

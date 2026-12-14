@@ -1,6 +1,6 @@
 # Production reverse proxy with automatic HTTPS (Let's Encrypt), for the demo host.
 #   QRYPTA_HOST=qrypta.example.com caddy run --config Caddyfile
-# (on the VPS the drop-in deploy/caddy-override.conf sets QRYPTA_HOST from /etc/qrypta/caddy.env;
+# (on the VM the drop-in deploy/caddy-override.conf sets QRYPTA_HOST from /etc/qrypta/caddy.env;
 # reload with `sudo systemctl reload caddy`, never a bare `caddy reload`).
 # Caddy built with Go 1.24+ negotiates the hybrid post-quantum key exchange X25519MLKEM768
 # by default: check with `npm run check:caddy` and `npm run check:tls -- <host>`.

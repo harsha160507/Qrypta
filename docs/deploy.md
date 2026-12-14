@@ -1,12 +1,18 @@
 # Deploy (phase 8)
 
-The demo runs `next build && next start` on a Linux VPS, behind Caddy, on your own domain.
+The demo runs `next build && next start` on an **Azure Linux VM** (Ubuntu 24.04), behind Caddy, on the
+VM's free Azure hostname `<label>.<region>.cloudapp.azure.com` (an own domain is optional).
 Caddy gets a Let's Encrypt certificate and, when built with Go 1.24 or later, negotiates the
 hybrid post-quantum key exchange **X25519MLKEM768** with Chrome (demo step 7).
 
 ```
-phone / laptop ──https (X25519MLKEM768)──> Caddy :443 ──http──> next start 127.0.0.1:3000 ──> Supabase
+phone / laptop ──https (X25519MLKEM768)──> Caddy :443 on the Azure VM ──http──> next start 127.0.0.1:3000 ──> Supabase
 ```
+
+Why a plain VM and not App Service, Container Apps, Static Web Apps or Front Door: those terminate TLS on
+Azure's own front end, so DevTools would show Azure's key exchange instead of Caddy's X25519MLKEM768, and
+they may run several instances, while presentation sessions live in one process's memory. A VM keeps the
+exact setup tested locally: Caddy is the TLS endpoint and there is one Next process.
 
 Files used here:
 
@@ -36,18 +42,68 @@ Do this on the laptop first; it checks the whole chain except Let's Encrypt.
 
 ## 1. What you need
 
-- A VPS with a public IPv4 (IPv6 optional), Ubuntu 24.04 or Debian 12, 1 GB RAM or more (the build needs about 1 GB; add swap on a 512 MB box), SSH access with sudo.
-- A domain (or subdomain) you control, e.g. `qrypta.example.com`. Below: `HOST`.
-- The live Supabase project with migrations 001, 002 and 003 already applied (they are). Nothing to migrate for phase 8.
+- An Azure subscription with credit (e.g. the $100 student credit). Everything below fits in one resource group, so it can be deleted in one command afterwards.
+- The Azure CLI: easiest is **Azure Cloud Shell** (the `>_` icon in the portal, Bash), which is already logged in. Or install `az` on the laptop and run `az login`.
+- An SSH key: Cloud Shell or `az vm create --generate-ssh-keys` makes one (`~/.ssh/id_rsa`) if you have none.
+- The live Supabase project with migrations 001, 002 and 003 already applied (they are). Nothing to migrate for phase 8. Supabase is reached over the internet from the VM; nothing to configure on the Azure side.
 - Your `.env.local` values from the laptop (Supabase, issuer keys, `FRAUD_FINGERPRINT_KEY`, `SESSION_SECRET`, ...). Keep the **same issuer keys**: slips already issued stay verifiable.
 
-## 2. DNS
+Below, `HOST` is the VM's full hostname, e.g. `qrypta-demo.centralindia.cloudapp.azure.com`.
 
-At your DNS provider add `A HOST → <VPS IPv4>` (and `AAAA HOST → <VPS IPv6>` only if the VPS really has working IPv6; a wrong AAAA record breaks certificate issuance and phones on IPv6).
-If the domain is on Cloudflare, set the record to **DNS only** (grey cloud): a proxied record would terminate TLS at Cloudflare, and DevTools would show Cloudflare's key exchange, not Caddy's.
-Check: `dig +short HOST` (or `nslookup HOST`) returns the VPS address.
+## 2. Create the VM (Azure CLI)
 
-## 3. Firewall: 22, 80, 443 only
+Pick a DNS label that is unique in the region (lowercase letters, digits, hyphens), e.g. `qrypta-demo`, and a region your subscription allows (`centralindia` is closest to Pune; student subscriptions sometimes allow only some regions: if creation fails with a policy or quota error, try `southindia`, `eastus` or another).
+
+```
+RG=qrypta-rg
+VM=qrypta-vm
+LOC=centralindia
+LABEL=qrypta-demo
+
+az group create -n $RG -l $LOC
+
+az vm create -g $RG -n $VM -l $LOC \
+  --image Ubuntu2404 --size Standard_B2s \
+  --admin-username azureuser --generate-ssh-keys \
+  --public-ip-sku Standard --public-ip-address-dns-name $LABEL \
+  --os-disk-size-gb 30 --storage-sku StandardSSD_LRS
+
+az vm show -d -g $RG -n $VM --query fqdns -o tsv      # → HOST
+az vm show -d -g $RG -n $VM --query publicIps -o tsv  # the VM's public IPv4
+```
+
+- **Size:** `Standard_B2s` (2 vCPU, 4 GB) builds Next comfortably. `Standard_B1ms` (1 vCPU, 2 GB) costs about half and works if you add swap (section 4); `B1s` (1 GB) is too small for `next build`. If a size is not offered in the region, `az vm list-skus -l $LOC --size Standard_B --output table` lists what is.
+- **Static address and name:** a Standard public IP is static, so `HOST` and the IP stay the same when the VM is stopped and started. The certificate Caddy gets stays valid across restarts.
+- **IPv6:** the VM gets IPv4 only. That is fine; do not add IPv6.
+
+SSH in (from Cloud Shell or the laptop that holds the key):
+
+```
+ssh azureuser@HOST
+```
+
+Using your own domain instead (optional): add a `CNAME` record `qrypta.example.com → HOST` (or an `A` record to the public IP) and use the domain as `HOST` everywhere below. If the domain is on Cloudflare, set the record to **DNS only** (grey cloud): a proxied record would terminate TLS at Cloudflare, and DevTools would show Cloudflare's key exchange, not Caddy's.
+
+## 3. Firewall: Azure network security group, plus ufw
+
+`az vm create` made a network security group (`${VM}NSG`) that allows only SSH (22) in. Open 80 and 443 over **TCP only**:
+
+```
+az network nsg rule create -g $RG --nsg-name ${VM}NSG -n allow-http-https \
+  --priority 1010 --direction Inbound --access Allow --protocol Tcp \
+  --destination-port-ranges 80 443 --source-address-prefixes Internet
+```
+
+(`az vm open-port --port 80,443` also works but opens UDP too; the rule above keeps 443/udp closed.)
+
+Recommended: allow SSH only from your own address (re-run with the new address if it changes, or use Cloud Shell's address):
+
+```
+az network nsg rule update -g $RG --nsg-name ${VM}NSG -n default-allow-ssh \
+  --source-address-prefixes $(curl -s https://api.ipify.org)/32
+```
+
+Inside the VM, ufw as a second layer (allow SSH **before** enabling, or you lock yourself out):
 
 ```
 sudo ufw allow OpenSSH
@@ -56,11 +112,29 @@ sudo ufw allow 443/tcp     # https
 sudo ufw enable
 ```
 
-Keep 443/udp closed: the Caddyfile serves HTTP/1.1 and HTTP/2 over TCP only (`servers { protocols h1 h2 }`, no HTTP/3), so Chrome always makes the TCP TLS 1.3 handshake that demo step 7 shows. Port 3000 stays closed. The app also binds to 127.0.0.1 only (`npm run start:prod`), so it is unreachable from outside even without a firewall. This matters: the app trusts the client address in `X-Forwarded-For` (rate limits), which is only safe when Caddy is the only way in. Also check the VPS provider's own firewall panel allows 80 and 443.
+Keep 443/udp closed: the Caddyfile serves HTTP/1.1 and HTTP/2 over TCP only (`servers { protocols h1 h2 }`, no HTTP/3), so Chrome always makes the TCP TLS 1.3 handshake that demo step 7 shows. Port 3000 stays closed. The app also binds to 127.0.0.1 only (`npm run start:prod`), so it is unreachable from outside even without a firewall. This matters: the app trusts the client address in `X-Forwarded-For` (rate limits), which is only safe when Caddy is the only way in.
+
+### Credit: costs, stopping and deleting
+
+- Set a budget alert first: portal → **Cost Management → Budgets → Add**, e.g. $20 with email alerts at 50 % and 90 %.
+- The VM bills per hour while running. Between rehearsals, **deallocate** it (compute stops billing; the static IP and disk keep billing a little):
+  `az vm deallocate -g $RG -n $VM` and later `az vm start -g $RG -n $VM`. Both services are enabled in systemd, so the site comes back on its own a minute after start (check `https://HOST/api/health`). Note `az vm stop` alone does **not** stop billing; use `deallocate`.
+- Do not set Azure auto-shutdown on the demo day (or set it well after the slot).
+- Check the current hourly price for your size and region in the Azure pricing calculator; a B2s left running for a month uses roughly a third of a $100 credit, a B1ms about half that.
+- When the hackathon is over, delete everything: `az group delete -n $RG --yes`.
 
 ## 4. Node.js and the app
 
+Only on a 2 GB VM (`Standard_B1ms`): add 2 GB of swap first so `next build` does not run out of memory.
+
 ```
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+```
+sudo apt-get update && sudo apt-get upgrade -y
+
 # Node 24 LTS (NodeSource; any Node ^22.12 || ^24 || >=26 works)
 curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs git
@@ -89,7 +163,7 @@ sudo nano /etc/qrypta/caddy.env      # QRYPTA_HOST=HOST
 
 `/etc/qrypta/qrypta.env` (the app). Plain `KEY=value` lines, no quotes needed:
 
-| Variable | Value on the VPS |
+| Variable | Value on the VM |
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Same as laptop. **Needed at build time too** (step 6 builds with this file loaded). |
 | `SUPABASE_SERVICE_ROLE_KEY` | Same as laptop. Secret. |
@@ -195,7 +269,7 @@ Before the demo:
 - [ ] Step 1 prep: empty wallet → "Demo: add last year's classical-only slips" (needs `REISSUE_CLASSICAL_CUTOFF` in the future).
 
 Run through:
-- [ ] **0 Hook**: `npm run demo:stacking -- https://HOST` from the laptop → critical "Loan stacking" alert on `/operator`. The script prints the alert only if the laptop's `.env.local` (or shell) has the **same** `OPERATOR_TOKEN` as the VPS; otherwise it says "Alert raised; open /operator to see it" and still succeeds.
+- [ ] **0 Hook**: `npm run demo:stacking -- https://HOST` from the laptop → critical "Loan stacking" alert on `/operator`. The script prints the alert only if the laptop's `.env.local` (or shell) has the **same** `OPERATOR_TOKEN` as the VM; otherwise it says "Alert raised; open /operator to see it" and still succeeds.
 - [ ] **1 Re-seal without KYC**: Upgrade → two seals, new holder keys, old slip revoked. Optional: "try it with swapped-in keys" → rejected. Then "Bank login & get slips" for the rest.
 - [ ] **2 Share one fact**: laptop `/verify` (on HOST, not localhost) → SwiftDrop QR → phone scans in the wallet → green, only age + licence.
 - [ ] **3 Income**: QuickCash lender QR → bands April–last month → bar view; ask for amounts → approve on the phone.
@@ -214,12 +288,16 @@ Rate limits to keep in mind on the shared host: `demo:stacking` uses 15 of the 3
 |---|---|
 | Caddy: "unrecognized global option", or "server block without any key is global configuration" | `QRYPTA_HOST` is not set, so the site address is empty. Check `/etc/qrypta/caddy.env` has `QRYPTA_HOST=HOST`, the drop-in is installed (`systemctl cat caddy` shows `EnvironmentFile=/etc/qrypta/caddy.env`), and use `sudo systemctl reload caddy`, not a bare `caddy reload`. |
 | Caddy: "permission denied" reading the Caddyfile | `/opt/qrypta` must be mode 755 and the files 644 (step 4); `sudo -u caddy test -r /opt/qrypta/Caddyfile`. |
-| Caddy: "no such host" / ACME challenge failed | DNS points at the VPS? Ports 80/443 open in ufw **and** the provider's firewall? Cloudflare proxy off? |
-| `check:tls` says X25519, not X25519MLKEM768 | Caddy built with Go < 1.24 (`npm run check:caddy`), or something else terminates TLS (Cloudflare orange cloud, a load balancer). |
+| Caddy: "no such host" / ACME challenge failed | `QRYPTA_HOST` equals the VM's `fqdns` exactly (`az vm show -d ... --query fqdns`)? Ports 80/443 open in ufw **and** the Azure NSG (`az network nsg rule list -g $RG --nsg-name ${VM}NSG -o table`)? Own domain: DNS points at the VM, Cloudflare proxy off? |
+| `check:tls` says X25519, not X25519MLKEM768 | Caddy built with Go < 1.24 (`npm run check:caddy`), or something else terminates TLS (Cloudflare orange cloud, an Azure Application Gateway / Front Door / load balancer with TLS). |
+| Site down after a break | The VM was deallocated or auto-shut down: `az vm start -g $RG -n $VM`, wait a minute, check `/api/health`. |
+| `az vm create` fails with a policy, region or quota error | Student subscriptions limit regions and sizes: try another region or `Standard_B1ms`. |
+| SSH times out | The NSG SSH rule is limited to an old address of yours: update it (section 3), or use portal → VM → **Run command** / **Serial console**. |
+| `next build` killed / "JavaScript heap out of memory" | Too little RAM: add swap (section 4) or resize to `Standard_B2s` (`az vm resize -g $RG -n $VM --size Standard_B2s`). |
 | DevTools shows QUIC / no key exchange line | HTTP/3 is in use: the Caddyfile must keep `protocols h1 h2` and 443/udp closed; reload Chrome with a fresh tab. |
-| 502 from Caddy | `systemctl status qrypta`; `curl http://127.0.0.1:3000/api/health` on the VPS. |
+| 502 from Caddy | `systemctl status qrypta`; `curl http://127.0.0.1:3000/api/health` on the VM. |
 | Everyone hits 429 at once | `TRUSTED_PROXY` is not `caddy` (all visitors share one bucket). |
 | `/operator` says "not enabled" | `OPERATOR_TOKEN` unset, shorter than 32 chars or contains a space; restart after setting it. |
-| `demo:stacking` says "Alert raised; open /operator" but prints no rules | The laptop's `OPERATOR_TOKEN` differs from the VPS one (or is unset). Expected; copy the VPS value into `.env.local` to print it. |
+| `demo:stacking` says "Alert raised; open /operator" but prints no rules | The laptop's `OPERATOR_TOKEN` differs from the VM one (or is unset). Expected; copy the VM value into `.env.local` to print it. |
 | Bank login works but cookie lost | Must be https (Caddy sets `X-Forwarded-Proto: https`, the cookie is `Secure`). |
 | Old wallet gone on the phone | Expected: a new origin is a new wallet. Set it up on HOST. |
