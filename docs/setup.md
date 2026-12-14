@@ -51,6 +51,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 and paste the output after `SESSION_SECRET=` in `.env.local`. Without it, bank login and `/api/issue` return an error.
 
+Two more lines in `.env.local` (phase 8):
+
+- `OPERATOR_TOKEN=`: run the same command again (a **different** value, at least 32 characters, no spaces) and paste it here. The fraud-operator page `/operator` asks for this token and answers 503 ("not enabled") without it, in dev too; `npm run demo:stacking` reads it from `.env.local` to print the alert. Restart `npm run dev` after setting it.
+- `TRUSTED_PROXY=cloudflare` while you test through the tunnel (section 4), so rate limits count each visitor's real address. Leave it empty on plain `localhost` without the tunnel.
+
 The app still starts if these values are empty; only the parts that talk to the database will fail.
 
 ## 3. Install cloudflared (for HTTPS on the phone)
@@ -95,7 +100,9 @@ Notes:
 - Keep both terminals open while you test. Stop them with `Ctrl+C`.
 - The dev server already accepts requests from `*.trycloudflare.com` (see `allowedDevOrigins` in `next.config.ts`).
 - Test passkeys and the camera through the tunnel address. `localhost` works on the laptop but not on the phone.
-- The tunnel is for development only. The final demo uses Caddy (phase 8).
+- **Set `TRUSTED_PROXY=cloudflare` in `.env.local` while tunnelling** (and restart `npm run dev`), so rate limits count each visitor's real address (`CF-Connecting-IP`). Empty = no forwarded header is trusted and every visitor shares one rate-limit bucket, so the phone and laptop use up each other's limits.
+- **Set `OPERATOR_TOKEN`** (at least 32 characters, no spaces: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`) to use `/operator`; the page asks for it once per tab. Without it the dashboard answers 503.
+- The tunnel is for development only. The final demo runs behind Caddy on your own domain: see [deploy.md](deploy.md) (phase 8).
 
 ## Phase 0 is done when
 

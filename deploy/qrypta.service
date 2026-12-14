@@ -1,0 +1,37 @@
+# systemd unit for the Next.js production server (docs/deploy.md, step 6).
+# Install: sudo cp deploy/qrypta.service /etc/systemd/system/ && sudo systemctl enable --now qrypta
+# Listens on 127.0.0.1:3000 only (same as npm run start:prod); Caddy is the only way in.
+# Layout (docs/deploy.md, step 4): system user `qrypta` with home /var/lib/qrypta (npm cache),
+# app checked out in /opt/qrypta (owned by qrypta, mode 755), settings in /etc/qrypta/qrypta.env.
+[Unit]
+Description=Qrypta (Next.js production server, loopback only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qrypta
+Group=qrypta
+WorkingDirectory=/opt/qrypta
+# All app settings (Supabase, issuer keys, SESSION_SECRET, TRUSTED_PROXY=caddy, OPERATOR_TOKEN ...).
+EnvironmentFile=/etc/qrypta/qrypta.env
+Environment=NODE_ENV=production
+Environment=NEXT_TELEMETRY_DISABLED=1
+# Node directly (no npm wrapper): systemd sees and stops the real server process.
+ExecStart=/usr/bin/node /opt/qrypta/node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+Restart=on-failure
+RestartSec=3
+# Hardening: the app only reads /opt/qrypta and writes the Next.js cache. The home
+# (/var/lib/qrypta) is only used by npm during deploys, not at run time, so read-only is fine.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# "-": not an error if the folder does not exist yet (it is created by the first build).
+ReadWritePaths=-/opt/qrypta/.next/cache
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

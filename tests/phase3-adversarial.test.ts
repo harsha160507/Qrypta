@@ -333,12 +333,13 @@ describe("rate limiter windows", () => {
     expect(rl.hit("a")).toBe(true);
   });
 
-  it("refused hits still count (no reset by hammering) and a full table refuses new keys until windows expire", () => {
+  it("refused hits still count (no reset by hammering) and a full table shares one overflow bucket until windows expire", () => {
     let t = 0;
     const rl = createRateLimiter({ limit: 1, windowMs: 100, now: () => t, maxKeys: 2 });
     rl.hit("a");
     rl.hit("b");
-    expect(rl.hit("c")).toBe(false);
+    expect(rl.hit("x")).toBe(true); // overflow bucket
+    expect(rl.hit("c")).toBe(false); // overflow bucket used up
     for (let i = 0; i < 5; i++) rl.hit("a");
     t = 50;
     expect(rl.hit("a")).toBe(false);

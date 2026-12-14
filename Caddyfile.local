@@ -1,0 +1,23 @@
+# Local smoke test of the production setup, no domain needed (docs/deploy.md, "Local smoke test"):
+#   npm run build && npm run start:prod
+#   caddy run --config Caddyfile.local --adapter caddyfile
+#   npm run check:tls -- localhost:8443 --insecure
+# `tls internal` = a certificate from Caddy's own local CA (not trusted by browsers unless
+# you install its root; skip_install_trust keeps Caddy from touching the system trust store).
+{
+	skip_install_trust
+	auto_https disable_redirects
+	admin localhost:{$QRYPTA_LOCAL_ADMIN:2019}
+	# Same as production (Caddyfile): HTTP/1.1 and HTTP/2 over TCP only, no HTTP/3.
+	servers {
+		protocols h1 h2
+	}
+}
+
+import deploy/qrypta.caddy
+
+https://localhost:{$QRYPTA_LOCAL_PORT:8443} {
+	tls internal
+	bind 127.0.0.1 [::1]
+	import qrypta
+}

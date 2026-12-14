@@ -12,4 +12,9 @@ export default defineConfig({
       "server-only": here("./node_modules/server-only/empty.js"),
     },
   },
+  test: {
+    // Route tests vary X-Forwarded-For per request to get separate rate-limit buckets;
+    // tests/phase8.test.ts covers the other TRUSTED_PROXY modes explicitly.
+    env: { TRUSTED_PROXY: "caddy" },
+  },
 });

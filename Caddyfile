@@ -1,5 +1,24 @@
-# Reverse proxy with automatic HTTPS.
-# Caddy builds on Go 1.24+ negotiate hybrid X25519MLKEM768 by default.
-qrypta.localhost {
-	reverse_proxy localhost:3000
+# Production reverse proxy with automatic HTTPS (Let's Encrypt), for the demo host.
+#   QRYPTA_HOST=qrypta.example.com caddy run --config Caddyfile
+# (on the VPS the drop-in deploy/caddy-override.conf sets QRYPTA_HOST from /etc/qrypta/caddy.env;
+# reload with `sudo systemctl reload caddy`, never a bare `caddy reload`).
+# Caddy built with Go 1.24+ negotiates the hybrid post-quantum key exchange X25519MLKEM768
+# by default: check with `npm run check:caddy` and `npm run check:tls -- <host>`.
+# Local smoke test without a domain: Caddyfile.local. Full runbook: docs/deploy.md.
+{
+	# Optional: an address Let's Encrypt can write to about the certificate.
+	# email you@example.com
+	servers {
+		# HTTP/1.1 and HTTP/2 over TCP only (no HTTP/3 over UDP/QUIC; port 443/udp stays
+		# closed). Chrome then always uses the TCP TLS 1.3 handshake, which is what DevTools
+		# shows in demo step 7 (X25519MLKEM768).
+		protocols h1 h2
+	}
+}
+
+import deploy/qrypta.caddy
+
+{$QRYPTA_HOST} {
+	header Strict-Transport-Security "max-age=31536000"
+	import qrypta
 }

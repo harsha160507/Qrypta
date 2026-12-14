@@ -1,0 +1,28 @@
+# Shared site settings for Caddyfile (production) and Caddyfile.local (smoke test).
+# Imported by both; HSTS is added only in the production site (on localhost it would pin
+# every localhost port, including `npm run dev` on http://localhost:3000, to https).
+(qrypta) {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		Cross-Origin-Opener-Policy "same-origin"
+		# camera = QR scanning in /wallet and /verify; publickey-credentials-* = passkey unlock.
+		# Everything else the app does not use is switched off.
+		Permissions-Policy "camera=(self), publickey-credentials-get=(self), publickey-credentials-create=(self), microphone=(), geolocation=(), payment=(), usb=()"
+		# Hide the server banner and the proxy hop Caddy announces.
+		-Server
+		-Via
+	}
+
+	# Next.js production server, bound to loopback only (npm run start:prod).
+	# X-Forwarded-For: Caddy v2 sets it to the address of the peer it accepted the connection
+	# from, and drops any value the client sent, because `trusted_proxies` is not configured
+	# (keep it that way unless another proxy sits in front of Caddy). The app reads the
+	# right-most entry with TRUSTED_PROXY=caddy. A client-sent CF-Connecting-IP is removed too.
+	reverse_proxy {$QRYPTA_UPSTREAM:127.0.0.1:3000} {
+		header_up -Cf-Connecting-Ip
+	}
+}

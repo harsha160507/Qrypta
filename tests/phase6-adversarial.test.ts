@@ -196,15 +196,19 @@ describe("POST /api/fraud/events handler: auth, caps, strict validation", () => 
   const deps = () => ({ store: memoryFraudStore(), memberToken: TOKEN as string | undefined, now: () => T0 });
   const post = (body: unknown, auth: string | null = `Bearer ${TOKEN}`, d = deps()) => handlePostEvent(typeof body === "string" ? body : JSON.stringify(body), auth, d);
 
-  it("auth: unset/empty token = 503 even with a header; missing, wrong, prefix, suffix, lowercase scheme, extra part = 401", async () => {
+  it("auth: unset/empty/short/spaced token = 503 even with a header; missing, wrong, prefix, suffix, extra part = 401; scheme case-insensitive", async () => {
     expect((await post(good, `Bearer ${TOKEN}`, { ...deps(), memberToken: undefined })).status).toBe(503);
     expect((await post(good, "Bearer ", { ...deps(), memberToken: "" })).status).toBe(503);
     // A token shorter than 32 characters could be guessed: the route stays off.
     const short = "x".repeat(31);
     expect((await post(good, `Bearer ${short}`, { ...deps(), memberToken: short })).status).toBe(503);
-    for (const a of [null, "", "Bearer", `Bearer ${TOKEN.slice(0, -1)}`, `Bearer ${TOKEN}x`, `bearer ${TOKEN}`, `Basic ${TOKEN}`, `Bearer ${TOKEN} extra`, ` Bearer ${TOKEN}`, `Bearer  ${TOKEN}`]) {
+    // A configured token with whitespace could never be sent as one Bearer value: route off.
+    expect((await post(good, `Bearer ${TOKEN}`, { ...deps(), memberToken: `${TOKEN} ${TOKEN}` })).status).toBe(503);
+    for (const a of [null, "", "Bearer", `Bearer ${TOKEN.slice(0, -1)}`, `Bearer ${TOKEN}x`, `Basic ${TOKEN}`, `Bearer ${TOKEN} extra`, ` Bearer ${TOKEN}`, `Bearer${TOKEN}`]) {
       expect((await post(good, a)).status, String(a)).toBe(401);
     }
+    // RFC 9110: the scheme is case-insensitive and whitespace between scheme and token may repeat.
+    for (const a of [`bearer ${TOKEN}`, `BEARER ${TOKEN}`, `Bearer  ${TOKEN}`]) expect((await post(good, a)).status, a).toBe(201);
     expect((await post(good)).status).toBe(201);
   });
   it("rate limit runs before the token check, so failed guesses are throttled too", () => {

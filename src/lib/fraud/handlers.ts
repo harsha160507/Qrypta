@@ -72,17 +72,46 @@ export interface EventDeps {
 
 export type EventResponse = Omit<FraudScore, "block"> & { eventId: number; block: boolean };
 
-/** Member auth and rate limit, checked before the body is read. null = go ahead. */
-/** FRAUD_MEMBER_TOKEN shorter than this disables the route (503). */
+/** FRAUD_MEMBER_TOKEN shorter than this (or containing whitespace) disables the route (503). */
 export const MIN_MEMBER_TOKEN_LENGTH = 32;
 
+/**
+ * A configured token is usable only if it is at least `min` non-space characters with no
+ * whitespace at all (a short or blank token could be guessed, and a token with spaces could
+ * never be sent as one Bearer value): anything else counts as not configured (503).
+ */
+export function tokenConfigured(token: string | undefined, min: number): token is string {
+  return !!token && token.length >= min && /^\S+$/.test(token);
+}
+
+/** The token of an `Authorization: Bearer <token>` header (scheme case-insensitive), or undefined. */
+export function bearerToken(authorization: string | null | undefined): string | undefined {
+  return authorization?.match(/^Bearer\s+(\S+)$/i)?.[1];
+}
+
+/** Member auth and rate limit, checked before the body is read. null = go ahead. */
 export function checkEventAccess(authorization: string | null, deps: Pick<EventDeps, "memberToken" | "allow">): HandlerResponse<never> | null {
   // A short token could be guessed: treat it as not configured.
-  if (!deps.memberToken || deps.memberToken.length < MIN_MEMBER_TOKEN_LENGTH) return err(503, "external event reporting is not enabled on this operator");
+  if (!tokenConfigured(deps.memberToken, MIN_MEMBER_TOKEN_LENGTH)) return err(503, "external event reporting is not enabled on this operator");
   // Rate limit before the token check, so failed guesses count too.
   if (deps.allow && !deps.allow()) return err(429, "too many requests; try again later");
-  const token = authorization?.match(/^Bearer (\S+)$/)?.[1];
+  const token = bearerToken(authorization);
   if (!token || !safeEqual(token, deps.memberToken)) return err(401, "member token required");
+  return null;
+}
+
+/** OPERATOR_TOKEN shorter than this (or containing whitespace) closes the operator dashboard API (503). */
+export const MIN_OPERATOR_TOKEN_LENGTH = 32;
+
+/**
+ * GET /api/fraud/alerts access: 503 (OPERATOR_TOKEN unset or short: fail closed, in dev too)
+ * -> 429 (counted before the token check, so guesses are throttled) -> 401. null = go ahead.
+ */
+export function checkOperatorAccess(authorization: string | null, deps: { operatorToken: string | undefined; allow?: () => boolean }): HandlerResponse<never> | null {
+  if (!tokenConfigured(deps.operatorToken, MIN_OPERATOR_TOKEN_LENGTH)) return err(503, "the operator dashboard is not enabled (set OPERATOR_TOKEN)");
+  if (deps.allow && !deps.allow()) return err(429, "too many requests; try again later");
+  const token = bearerToken(authorization);
+  if (!token || !safeEqual(token, deps.operatorToken)) return err(401, "operator token required");
   return null;
 }
 

@@ -25,7 +25,8 @@ src/lib/wallet/     IndexedDB storage, holder keys, passkey unlock
 src/lib/fraud/      fingerprint + rules engine
 supabase/           SQL schema
 scripts/            issuer key generation, stacking demo
-Caddyfile           HTTPS with hybrid X25519MLKEM768
+Caddyfile           HTTPS with hybrid X25519MLKEM768 (Caddyfile.local: local smoke test)
+deploy/             shared Caddy snippet, systemd units, Caddy env example
 ```
 
 ## Setup
@@ -38,4 +39,4 @@ cp .env.example .env.local     # fill in Supabase + run `npm run keys:issuer`
 npm run dev
 ```
 
-Production demo: `npm run build && npm start` behind `caddy run`.
+Production demo: `npm run build && npm run start:prod` (127.0.0.1:3000) behind Caddy on your own domain, with the hybrid X25519MLKEM768 key exchange. Runbook: [docs/deploy.md](docs/deploy.md); check with `npm run check:caddy` and `npm run check:tls -- <host>`.

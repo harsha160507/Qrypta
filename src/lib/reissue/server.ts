@@ -13,9 +13,18 @@ interface ReissueGlobals {
   classicalCutoff: Date | null;
   /** GET /api/reissue/challenge: 60 per 10 minutes per client address. */
   challengeLimiter: RateLimiter;
+  /**
+   * GET /api/reissue/challenge, all clients together: each call writes one Supabase row, and
+   * per-address keys can be many (botnets). 3,000 per 10 minutes caps it at 18,000 rows an
+   * hour (a few MB); rows are purged an hour after they expire.
+   */
+  challengeGlobalLimiter: RateLimiter;
   /** POST /api/reissue: 30 per 10 minutes per client address. */
   reissueLimiter: RateLimiter;
 }
+
+/** Challenges per 10 minutes for all clients together. */
+export const CHALLENGE_GLOBAL_LIMIT = 3000;
 
 const KEY = Symbol.for("qrypta.reissue");
 const g = globalThis as typeof globalThis & { [KEY]?: ReissueGlobals };
@@ -28,6 +37,7 @@ function build(nonces: NonceStore): ReissueGlobals {
     challenge: createChallenger(nonces),
     classicalCutoff: cutoff,
     challengeLimiter: createRateLimiter({ limit: 60, windowMs: 10 * 60_000 }),
+    challengeGlobalLimiter: createRateLimiter({ limit: CHALLENGE_GLOBAL_LIMIT, windowMs: 10 * 60_000 }),
     reissueLimiter: createRateLimiter({ limit: 30, windowMs: 10 * 60_000 }),
   };
 }

@@ -26,6 +26,7 @@ import type { Presentation, PresentationRequest, Slip } from "@/lib/types/slip";
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 14, 10, 0, 0);
 const FP = "A".repeat(43);
+const OPERATOR_TOKEN = "phase6-operator-token-".padEnd(40, "x");
 
 const ev = (over: Partial<VerificationEvent> = {}): VerificationEvent => ({
   slipFingerprint: FP,
@@ -276,6 +277,7 @@ beforeAll(() => {
   process.env.ISSUER_ED25519_SK = seed();
   process.env.ISSUER_MLDSA65_SK = seed();
   process.env.FRAUD_FINGERPRINT_KEY = seed();
+  process.env.OPERATOR_TOKEN = OPERATOR_TOKEN; // phase 8: the alerts route needs the operator token
 });
 beforeEach(() => {
   issuerDb = memoryIssuerStore();
@@ -345,7 +347,7 @@ describe("fraud events from /v/ (in process)", () => {
     expect(last!.outcome.fraud).toMatchObject({ status: "ok", alert: true, severity: "critical" });
     expect(last!.outcome.fraud.hits.map((x: { rule: string }) => x.rule)).toContain("loanStacking");
     const { GET } = await import("@/app/api/fraud/alerts/route");
-    const body = await (await GET(new NextRequest("http://localhost/api/fraud/alerts"))).json();
+    const body = await (await GET(new NextRequest("http://localhost/api/fraud/alerts", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).json();
     expect(body.alerts[0]).toMatchObject({ severity: "critical", fingerprint: expect.stringMatching(/^[A-Za-z0-9_-]{12}$/) });
     expect(body.alerts[0].hits[0]).toMatchObject({ name: "Loan stacking", score: 80 });
     expect(body.alerts[0].event).toMatchObject({ verifierId: "mocklender-15", verifierCategory: "lending", result: "valid" });
@@ -364,7 +366,7 @@ describe("fraud events from /v/ (in process)", () => {
     // Only the revoked slip is blamed; its live partner is logged as "rejected".
     expect(fraudDb.events.map((e) => e.result).sort()).toEqual(["rejected", "revoked"]);
     const { GET } = await import("@/app/api/fraud/alerts/route");
-    const body = await (await GET(new NextRequest("http://localhost/api/fraud/alerts"))).json();
+    const body = await (await GET(new NextRequest("http://localhost/api/fraud/alerts", { headers: { authorization: `Bearer ${OPERATOR_TOKEN}` } }))).json();
     expect(body.alerts[0].hits[0].name).toBe("Revoked replay");
   });
 

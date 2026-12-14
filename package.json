@@ -10,10 +10,13 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:prod": "next start -H 127.0.0.1 -p 3000",
     "tunnel": "cloudflared tunnel --url http://localhost:3000",
     "test": "vitest run",
     "keys:issuer": "tsx scripts/generate-issuer-keys.ts",
-    "demo:stacking": "tsx scripts/demo-stacking.ts",
+    "demo:stacking": "tsx --env-file-if-exists=.env.local scripts/demo-stacking.ts",
+    "check:tls": "tsx scripts/check-tls.ts",
+    "check:caddy": "tsx scripts/check-caddy.ts",
     "fraud:cleanup": "tsx --env-file=.env.local scripts/fraud-cleanup.ts"
   },
   "dependencies": {

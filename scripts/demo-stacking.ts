@@ -7,6 +7,9 @@
 // Usage: npm run demo:stacking [-- <base url>]   (default http://localhost:3000, or QRYPTA_URL)
 // Needs the app running (npm run dev, or npm run build && npm start). The holder keys are
 // throwaway Node-side keys, standing in for the thief's copy of a stolen wallet.
+// Reads the operator's alert list with OPERATOR_TOKEN (from .env.local or the environment); it
+// must equal the server's OPERATOR_TOKEN. Without it (401/503) the script reads the last
+// lender's verdict instead, says the alert was raised and points at /operator (exit 0).
 // Rate limits: 30 sessions and 30 presentations per 10 min per address, so run it at most
 // twice in 10 minutes (restart the server to reset).
 import { generateHybridKeys, hybridSign, publicKeysToB64u } from "@/lib/crypto/hybrid";
@@ -54,11 +57,13 @@ async function main() {
 
   const signer = { publicKeys: holder, sign: async (msg: Uint8Array) => hybridSign(msg, keys.sk) };
   const started = Date.now();
+  let last: { sessionId: string; pollToken: string } | undefined;
 
   // 2. The same slip at 15 distinct lending apps, one after another.
   for (let i = 1; i <= MOCK_LENDER_COUNT; i++) {
     const verifier = getVerifier(`mocklender-${String(i).padStart(2, "0")}`)!;
-    const session = await call<{ sessionId: string; path: string }>("/api/sessions", json({ verifierId: verifier.id, required: verifier.request }));
+    const session = await call<{ sessionId: string; pollToken: string; path: string }>("/api/sessions", json({ verifierId: verifier.id, required: verifier.request }));
+    last = { sessionId: session.body.sessionId, pollToken: session.body.pollToken };
     const req = await call<PresentationRequest>(session.body.path, { headers: { Accept: "application/json" } });
     const [m] = matchRequest(req.body.required, slips, holder);
     if (!m.slip) throw new Error("the issued slip does not match the request");
@@ -69,7 +74,33 @@ async function main() {
   console.log(`\nDone in ${((Date.now() - started) / 1000).toFixed(1)} s.`);
 
   // 3. What the operator sees.
-  const alerts = await call<{ alerts: { fingerprint: string; score: number; severity: string; createdAt: number; hits: { name: string; score: number; detail: string }[] }[] }>("/api/fraud/alerts");
+  const alerts = await call<{ alerts: { fingerprint: string; score: number; severity: string; createdAt: number; hits: { name: string; score: number; detail: string }[] }[] }>("/api/fraud/alerts", {
+    headers: { Authorization: `Bearer ${process.env.OPERATOR_TOKEN ?? ""}` },
+    expect: [200, 401, 503],
+  });
+  if (alerts.status !== 200) {
+    // No (or a different) OPERATOR_TOKEN here: the alert list is closed to this script. The
+    // last lender's own verdict still carries the fraud score (verifier poll), so use that.
+    const poll = last
+      ? await call<{ status: string; outcome?: { fraud?: { status: string; alert?: boolean; severity?: string; score?: number } } }>(`/api/sessions/${last.sessionId}`, {
+          headers: { "X-Poll-Token": last.pollToken },
+        }).catch(() => undefined)
+      : undefined;
+    const fraud = poll?.body.outcome?.fraud;
+    if (fraud?.status === "ok" && !fraud.alert) {
+      console.log("\nThe last lender saw no alert. Is the fraud log reachable (migration 003 applied, FRAUD_FINGERPRINT_KEY set)? Check the server log.");
+      process.exitCode = 1;
+      return;
+    }
+    if (fraud?.status === "unavailable") {
+      console.log("\nThe fraud log was unavailable for the last lender. Check the server log (migration 003, FRAUD_FINGERPRINT_KEY).");
+      process.exitCode = 1;
+      return;
+    }
+    const what = fraud?.status === "ok" ? ` (${fraud.severity?.toUpperCase()}, score ${fraud.score})` : "";
+    console.log(`\nAlert raised${what}; open ${BASE}/operator to see it (set OPERATOR_TOKEN in .env.local to print it here).`);
+    return;
+  }
   // Only an alert raised during this run (an older one would be from an earlier rehearsal).
   // Allow a little clock skew between this machine and the server.
   const a = alerts.body.alerts.find((x) => x.createdAt >= started - 5_000);
