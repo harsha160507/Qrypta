@@ -187,7 +187,7 @@ Files: [src/lib/wallet/](../src/lib/wallet/), [src/app/wallet/page.tsx](../src/a
 ## Phase 9: Demo polish and rehearsal
 
 - A seed script that resets the database and wallet to the demo starting state in one command.
-- Slip viewer showing sizes (≈12 to 15 KB per presentation) to back up the "why not in the QR" point.
+- Slip viewer showing sizes (measured: ≈20 KB for the two-slip demo presentation, ~7× one QR) to back up the "why not in the QR" point.
 - README: say plainly that Supabase plays the neutral fraud-log operator.
 - Rehearse the 5-minute script (details.md §7.8) at least three times, timing each step.
 - Record a backup video of the full run in case the network fails on the day.

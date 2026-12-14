@@ -72,6 +72,8 @@ export default function WalletApp() {
   const [notice, setNotice] = useState<string | null>(null);
   /** Request link from /wallet?request=... (same-phone deep link), answered after unlock. */
   const [pendingRequest, setPendingRequest] = useState<string | null>(null);
+  /** /wallet?reset=demo (printed by `npm run demo:reset`): ask before deleting the wallet. */
+  const [resetPrompt, setResetPrompt] = useState(false);
   /** Open "Scan to share" panel, with the request link to open first (if any). */
   const [share, setShare] = useState<{ initial: string | null } | null>(null);
 
@@ -109,6 +111,8 @@ export default function WalletApp() {
           const qs = params.toString();
           window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
         }
+        // Never deletes on its own: shows a confirm screen; the query goes after the tap.
+        if (params.get("reset") === "demo") setResetPrompt(true);
         kvRef.current = await browserKV();
         const m = await readMeta(kvRef.current);
         setMeta(m);
@@ -209,6 +213,29 @@ export default function WalletApp() {
     }
   }
 
+  /** Delete the wallet (keys, slips, metadata) from this browser: the "Delete wallet" path. */
+  async function deleteWallet() {
+    if (walletRef.current) lock(walletRef.current);
+    walletRef.current = null;
+    await resetWallet(kv());
+    setWallet(null);
+    setLegacyKey(null);
+    setSlips([]);
+    setRevocation(new Map());
+    setShare(null);
+    setMeta(undefined);
+    setPhase("setup");
+  }
+
+  /** Leave the demo-reset screen and take ?reset=demo out of the address bar. */
+  function closeResetPrompt() {
+    setResetPrompt(false);
+    const params = new URLSearchParams(window.location.search);
+    params.delete("reset");
+    const qs = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }
+
   /** Check every new slip like a verifier would before keeping it. */
   async function keepChecked(issued: Slip[]) {
     const info = await fetchIssuerInfo();
@@ -224,6 +251,27 @@ export default function WalletApp() {
     return (
       <Shell>
         <p className="rounded-xl bg-red-50 p-4 text-red-800">{fatal}</p>
+      </Shell>
+    );
+  }
+
+  if (resetPrompt) {
+    return (
+      <Shell>
+        <DemoResetPrompt
+          hasWallet={phase !== "setup"}
+          busy={busy}
+          onConfirm={() =>
+            run("Deleting wallet…", async () => {
+              await deleteWallet();
+              closeResetPrompt();
+              setNotice("Wallet deleted. Set up a new one for the demo.");
+            })
+          }
+          onCancel={closeResetPrompt}
+        />
+        {busy && <p className="mt-4 text-center text-sm text-neutral-600">{busy}</p>}
+        {error && <p className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p>}
       </Shell>
     );
   }
@@ -289,15 +337,7 @@ export default function WalletApp() {
               }
             })
           }
-          onReset={() =>
-            run("Deleting wallet…", async () => {
-              await resetWallet(kv());
-              setWallet(null);
-              setSlips([]);
-              setMeta(undefined);
-              setPhase("setup");
-            })
-          }
+          onReset={() => run("Deleting wallet…", deleteWallet)}
         />
       )}
 
@@ -494,16 +534,7 @@ export default function WalletApp() {
               setNotice("Fingerprint unlock removed. Use your PIN.");
             })
           }
-          onReset={() =>
-            run("Deleting wallet…", async () => {
-              lock(wallet);
-              await resetWallet(kv());
-              setWallet(null);
-              setSlips([]);
-              setMeta(undefined);
-              setPhase("setup");
-            })
-          }
+          onReset={() => run("Deleting wallet…", deleteWallet)}
         />
       )}
 
@@ -526,6 +557,40 @@ function Shell({ children }: { children: React.ReactNode }) {
       </header>
       {children}
     </main>
+  );
+}
+
+function DemoResetPrompt({
+  hasWallet,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  hasWallet: boolean;
+  busy: string | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="space-y-4 rounded-2xl border border-red-200 bg-white p-5 shadow-sm">
+      <h2 className="text-lg font-semibold">Delete this wallet for a fresh demo?</h2>
+      {hasWallet ? (
+        <p className="text-sm text-neutral-600">
+          This deletes the wallet, its keys and all slips from this browser, like &quot;Delete wallet&quot; in Security settings. No PIN needed. Slips stay valid at
+          the bank until it revokes them (the demo reset script clears the bank&apos;s records too).
+        </p>
+      ) : (
+        <p className="text-sm text-neutral-600">This browser has no wallet: it is already in the demo starting state.</p>
+      )}
+      {hasWallet && (
+        <button type="button" className={`${btn} bg-red-700 text-white`} disabled={!!busy} onClick={onConfirm}>
+          Delete wallet
+        </button>
+      )}
+      <button type="button" className={btnSecondary} disabled={!!busy} onClick={onCancel}>
+        {hasWallet ? "Keep it" : "Continue"}
+      </button>
+    </div>
   );
 }
 

@@ -187,6 +187,8 @@ export async function handlePresent(sessionId: string, rawBody: string, deps: Se
     console.error("present: verification threw:", e instanceof Error ? e.message : e);
     outcome = { result: "error", detail: "verification error", checks: [], claims: {} };
   }
+  // Verifier poll only (the wallet measured what it sent itself).
+  outcome = { ...outcome, presentationBytes: byteLength(rawBody) };
   if (deps.fraud) {
     let fraud: FraudSummary;
     try {

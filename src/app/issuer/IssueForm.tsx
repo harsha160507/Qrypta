@@ -17,6 +17,7 @@ import { utf8 } from "@/lib/crypto/encoding";
 import { generateHybridKeys, hybridVerify, publicKeysToB64u } from "@/lib/crypto/hybrid";
 import { decodeDisclosure, verifyDisclosure } from "@/lib/sd/disclosure";
 import { slipIdFromBody } from "@/lib/slips/id";
+import { TAMPER_KINDS, TAMPER_LABELS, tamperTest, type TamperResult } from "@/lib/slips/tamper";
 import { ISSUABLE_TYPES, type IssuableType } from "@/lib/slips/issue-request";
 import type { HolderKeys, Slip } from "@/lib/types/slip";
 
@@ -239,7 +240,14 @@ export default function IssueForm({ workers }: { workers: { id: string; displayN
       )}
 
       {results.map((r) => (
-        <SlipResult key={r.slip.id} r={r} revoked={revoked.has(slipIdFromBody(r.slip.body))} busy={busy} onRevoke={() => revoke(slipIdFromBody(r.slip.body))} />
+        <SlipResult
+          key={r.slip.id}
+          r={r}
+          issuerKeys={issuerInfo?.keys ?? null}
+          revoked={revoked.has(slipIdFromBody(r.slip.body))}
+          busy={busy}
+          onRevoke={() => revoke(slipIdFromBody(r.slip.body))}
+        />
       ))}
 
       <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
@@ -308,8 +316,21 @@ function Check({ ok, label }: { ok: boolean; label: string }) {
   );
 }
 
-function SlipResult({ r, revoked, busy, onRevoke }: { r: Checked; revoked: boolean; busy: boolean; onRevoke: () => void }) {
+function SlipResult({
+  r,
+  issuerKeys,
+  revoked,
+  busy,
+  onRevoke,
+}: {
+  r: Checked;
+  issuerKeys: Required<HolderKeys> | null;
+  revoked: boolean;
+  busy: boolean;
+  onRevoke: () => void;
+}) {
   const { slip } = r;
+  const [tampered, setTampered] = useState<TamperResult[]>([]);
   const allOk = r.sealsOk && r.tamperedRejected && r.disclosuresOk && r.boundToHolder && r.idOk;
   return (
     <section className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
@@ -340,6 +361,35 @@ function SlipResult({ r, revoked, busy, onRevoke }: { r: Checked; revoked: boole
           </button>
         )}
       </div>
+
+      {issuerKeys && (
+        <div className="mt-4 rounded-lg border border-neutral-200 p-3">
+          <h3 className="text-sm font-medium text-neutral-700">Tamper test: change the slip, check it again like a verifier</h3>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {TAMPER_KINDS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm"
+                onClick={() => setTampered((list) => [tamperTest(slip, issuerKeys, k), ...list.filter((x) => x.kind !== k)])}
+              >
+                {TAMPER_LABELS[k]}
+              </button>
+            ))}
+          </div>
+          {tampered.map((t) => (
+            <div key={t.kind} className={`mt-2 rounded-lg p-2 text-sm ${t.accepted ? "bg-emerald-50 text-emerald-900" : "bg-red-50 text-red-900"}`}>
+              <p className="font-medium">
+                {TAMPER_LABELS[t.kind]}: {t.accepted ? "ACCEPTED (this must never happen)" : "✗ rejected"}
+              </p>
+              <p className="text-xs">{t.change}</p>
+              <p className="text-xs">
+                Ed25519 seal {t.seals.ed25519 ? "verifies" : "fails"} · ML-DSA-65 seal {t.seals.mldsa65 ? "verifies" : "fails"} · the double seal needs both
+              </p>
+            </div>
+          ))}
+        </div>
+      )}
 
       <h3 className="mt-4 text-sm font-medium text-neutral-700">Disclosures (held only by the wallet)</h3>
       <table className="mt-1 w-full text-sm">

@@ -15,6 +15,7 @@
     "test": "vitest run",
     "keys:issuer": "tsx scripts/generate-issuer-keys.ts",
     "demo:stacking": "tsx --env-file-if-exists=.env.local scripts/demo-stacking.ts",
+    "demo:reset": "tsx --env-file-if-exists=.env.local scripts/demo-reset.ts",
     "check:tls": "tsx scripts/check-tls.ts",
     "check:caddy": "tsx scripts/check-caddy.ts",
     "fraud:cleanup": "tsx --env-file=.env.local scripts/fraud-cleanup.ts"

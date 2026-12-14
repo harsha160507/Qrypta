@@ -7,6 +7,7 @@ import DisclosurePicker, { type Selection } from "@/components/DisclosurePicker"
 import QrScanner from "@/components/QrScanner";
 import { buildPresentation, matchRequest, parseRequestUrl, pickDisclosures, type RequestMatch } from "@/lib/presentation/build";
 import { parsePresentationRequest } from "@/lib/presentation/request";
+import { qrComparison, utf8Length } from "@/lib/presentation/size";
 import type { PresentResponse } from "@/lib/presentation/session-handler";
 import { readJson } from "@/lib/slips/check";
 import type { ClaimType, PresentationRequest, Slip } from "@/lib/types/slip";
@@ -17,7 +18,7 @@ type Step =
   | { kind: "loading" }
   | { kind: "pick"; url: string; host: string; request: PresentationRequest; matches: RequestMatch[]; chosen: Partial<Record<ClaimType, string>> }
   | { kind: "sending" }
-  | { kind: "sent"; result: PresentResponse; verifierName: string };
+  | { kind: "sent"; result: PresentResponse; verifierName: string; bytes: number };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -75,12 +76,13 @@ export default function ShareFlow({
         return { slip: m.slip, disclosures: pickDisclosures(m.slip, selection[m.requested.type] ?? []) };
       });
       const presentation = await buildPresentation(pick.request, chosen, wallet.holder);
+      const body = JSON.stringify(presentation);
       const res = await fetch(pick.url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(presentation),
+        body,
       });
-      setStep({ kind: "sent", result: await readJson<PresentResponse>(res, "share"), verifierName: pick.request.verifierName });
+      setStep({ kind: "sent", result: await readJson<PresentResponse>(res, "share"), verifierName: pick.request.verifierName, bytes: utf8Length(body) });
     } catch (e) {
       setError(errText(e));
       setStep(pick);
@@ -155,6 +157,7 @@ export default function ShareFlow({
             {step.result.result === "valid" ? `Shared with ${step.verifierName}. They see a green check.` : `${step.verifierName} refused it: ${step.result.result.replace(/_/g, " ")}`}
           </p>
           <p className="mt-1">{step.result.detail}</p>
+          <p className="mt-2 text-xs opacity-80">Presentation sent: {qrComparison(step.bytes)}. That is why the QR holds only a link.</p>
         </div>
       )}
 

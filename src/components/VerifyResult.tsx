@@ -4,6 +4,7 @@
 // An income slip's months are drawn by IncomeChart instead of listed.
 import IncomeChart from "@/components/IncomeChart";
 import { SLIP_LABELS } from "@/components/SlipCard";
+import { qrComparison } from "@/lib/presentation/size";
 import { parseMonthClaim } from "@/lib/slips/income";
 import type { SessionOutcome } from "@/lib/presentation/session-store";
 import { CHECK_ORDER, type CheckId } from "@/lib/presentation/verify";
@@ -135,6 +136,9 @@ export default function VerifyResult({ outcome }: { outcome: SessionOutcome }) {
               </tbody>
             </table>
           </div>
+        )}
+        {typeof outcome.presentationBytes === "number" && (
+          <p className="mt-3 text-xs text-neutral-600">Presentation received: {qrComparison(outcome.presentationBytes)}. The QR only carried the link.</p>
         )}
       </div>
       {outcome.fraud && !(outcome.fraud.status === "ok" && outcome.fraud.alert) && <FraudBanner fraud={outcome.fraud} />}

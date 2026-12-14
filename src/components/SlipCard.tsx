@@ -2,11 +2,13 @@
 
 // Shows a slip: type, issuer, issue/expiry dates, both seals checked in the browser
 // against the issuer keys from /api/issuer/keys, holder key fingerprints, the slip id
-// recomputed from the body (a sent id is never trusted), and its status-list bit.
+// recomputed from the body (a sent id is never trusted), its status-list bit, and the byte
+// sizes of its parts against what one QR code can hold.
 import { useMemo } from "react";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { fromB64u, toB64u } from "@/lib/crypto/encoding";
 import { decodeDisclosure } from "@/lib/sd/disclosure";
+import { formatBytes, QR_MAX_BYTES, qrComparison, slipSizes } from "@/lib/presentation/size";
 import { checkSlip, type IssuerInfo } from "@/lib/slips/check";
 import type { ClaimType, HolderKeys, Slip } from "@/lib/types/slip";
 
@@ -102,6 +104,13 @@ export default function SlipCard({
     invalid: "bg-red-100 text-red-800",
   }[status];
   const covers = claims.find((c) => c.name === "coversThrough")?.value;
+  const sizes = useMemo(() => {
+    try {
+      return slipSizes(slip);
+    } catch {
+      return null;
+    }
+  }, [slip]);
 
   return (
     <article className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm">
@@ -123,6 +132,16 @@ export default function SlipCard({
         <dd>{fmtDate(slip.body.iat)}</dd>
         <dt className="text-neutral-500">Expires</dt>
         <dd>{fmtDate(slip.body.exp)}</dd>
+        <dt className="text-neutral-500">Bound to</dt>
+        <dd className="truncate font-mono text-xs leading-5">
+          Ed25519 {keyFingerprint(slip.body.sub.ed25519)}
+          {slip.body.sub.mldsa65 ? ` · ML-DSA-65 ${keyFingerprint(slip.body.sub.mldsa65)}` : " · no ML-DSA-65 key"}
+        </dd>
+        <dt className="text-neutral-500">Seals</dt>
+        <dd className="text-xs leading-5">
+          {slip.seal.mldsa65 ? "2 of 2 (Ed25519 + ML-DSA-65)" : "1 of 2 (Ed25519 only)"} · status #{slip.body.status.index}
+          {revoked === true ? " revoked" : ""}
+        </dd>
       </dl>
 
       <div className="mt-3 flex flex-wrap gap-1.5">
@@ -179,6 +198,35 @@ export default function SlipCard({
           <dd className="font-mono">{slip.body.alg}</dd>
         </dl>
       </details>
+      {sizes && (
+        <details className="mt-1 text-sm">
+          <summary className="cursor-pointer text-neutral-600">Sizes</summary>
+          <table className="mt-2 w-full text-xs">
+            <tbody>
+              {(
+                [
+                  ["Signed body (canonical JSON)", sizes.body],
+                  ["Ed25519 seal", sizes.sealEd25519],
+                  ["ML-DSA-65 seal", sizes.sealMldsa65],
+                  ["Holder Ed25519 key", sizes.holderEd25519],
+                  ["Holder ML-DSA-65 key", sizes.holderMldsa65],
+                  [`Disclosures (${sizes.disclosureCount})`, sizes.disclosures],
+                  ["Whole slip as stored", sizes.slip],
+                ] as const
+              ).map(([label, n]) => (
+                <tr key={label} className="border-t border-neutral-100">
+                  <td className="py-1 pr-3 text-neutral-600">{label}</td>
+                  <td className="py-1 text-right font-mono">{n ? formatBytes(n) : "none"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-1 text-xs text-neutral-500">
+            Largest QR code: {formatBytes(QR_MAX_BYTES)}. This slip alone is {qrComparison(sizes.slip)}, so the QR carries only a link; seals and keys are counted as raw bytes,
+            the rest as sent (base64url JSON).
+          </p>
+        </details>
+      )}
       {onRemove && (
         <button type="button" className="mt-2 text-xs text-red-700 underline" onClick={onRemove}>
           Remove this {status === "superseded" || status === "revoked" ? status : ""} slip from the phone

@@ -25,6 +25,8 @@ export interface SessionOutcome {
   claims: DisclosedClaims;
   /** Fraud-log score for this verification (absent when no fraud log is wired in). */
   fraud?: FraudSummary;
+  /** Size of the presentation as received (UTF-8 bytes of the POST body), for the "why not in the QR" point. */
+  presentationBytes?: number;
 }
 
 export interface VerifierSession {

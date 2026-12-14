@@ -19,7 +19,7 @@ Quantum-safe reusable KYC wallet for gig workers. One Next.js 16 (App Router, Ty
 | 6 Fraud layer | **Done** (2026-12-14) | 474 tests; migration 003 applied; stacking script → critical alert on `/operator` checked on Supabase; phone-checked: fraud note on share, revoked replay red on `/verify` and `/operator` |
 | 7 Upgrade without KYC | **Done** (2026-12-14) | 535 tests; no migration; live-checked on Supabase: legacy issue → swapped keys 403 → upgrade (2 seals) → second upgrade 409 → old bit set in `/api/status-list/1`; phone-checked on Android Chrome (production build over the tunnel, 585 tests green): empty wallet → classical-only slips (1 seal) → swapped keys refused → upgrade 2 slips (2 seals, mock SMS logged) → SwiftDrop share green; server side: old rows revoked with `superseded_by`, new rows hybrid, nonces used, old bits set and new bits clear |
 | 8 Quantum-safe transport (local) | **Done** (2026-12-14) | 585 tests; no migration; **no hosting** (decided 2026-12-14: repo viewers run it locally, docs/setup.md; Azure deploy and docs/deploy.md dropped); local Caddy check (Caddy v2.11.9 / Go 1.26.0, `Caddyfile.local`, `tls internal`): X25519MLKEM768 via `check:tls` and `openssl s_client`, `/api/health` through Caddy, spoofed XFF ignored |
-| 9 Demo polish and rehearsal | Todo | |
+| 9 Demo polish and rehearsal | **Code done** (2026-12-14); rehearsals ×3 and backup video pending (human) | 651 tests; no migration; `demo:reset` dry-run checked on Supabase (`--yes` not yet run there); live: 2-slip presentation 19,842 B in the verifier poll, `/v/` response still `{result, detail}`; rehearsal kit `docs/demo.md` |
 
 Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 
@@ -117,6 +117,15 @@ Critical path: 0 → 1 → 2 → 3 → 4. Then 5, 6, 7 in any order.
 - `/api/health` → `phase: 8`; `poweredByHeader: false`; `Caddyfile.local` binds 127.0.0.1 / ::1 only.
 - Tests: `tests/phase8.test.ts` (14) + `tests/phase8-adversarial.test.ts` (35); phase 6 alerts-route tests now send the operator token.
 
+### What phase 9 delivered
+- `npm run demo:reset -- [base url] [--yes]` (`scripts/demo-reset.ts`, logic `src/lib/demo/reset.ts` + `memoryDemoStore`, Supabase `reset-store.ts`, not server-only, imported only by the script). Dry run by default (counts only); `--yes` deletes fraud_alerts → verification_events → reissue_nonces → clears `superseded_by` → slips, then zeroes status list "1" (length kept, `next_index` 0) **last**, so a failure never un-revokes. PostgREST needs a filter on DELETE (`not(key, is, null)`). Prints restart step + wallet reset link `<base>/wallet?reset=demo` as a terminal QR. Always reset the wallet with the database (indexes restart at 0).
+- `/wallet?reset=demo`: confirm screen (**Delete wallet** / **Keep it**), locked or unlocked, nothing deleted without the tap, query stripped; all delete paths share `deleteWallet()`.
+- Sizes: `presentation/size.ts` (`QR_MAX_BYTES` 2,953, everything else measured). SlipCard always shows "Bound to" (key fingerprints) and "Seals: n of 2 · status #i", plus a collapsible "Sizes". ShareFlow shows "Presentation sent: N KB = X× …"; `SessionOutcome.presentationBytes` (verifier poll only) shown in VerifyResult.
+- Tamper demo (§7.8 step 4): `slips/tamper.ts` `tamperTest` (flip one body byte / drop ML-DSA-65 / drop Ed25519; decision by `hybridVerify`), three buttons per issued slip on `/issuer`.
+- `next.config.ts` `headers()`: `X-Frame-Options: DENY` + `frame-ancestors 'none'` on every route (also without Caddy).
+- README "Who plays whom" (Supabase = neutral fraud-log operator, same project also holds bank tables; one process holds both key sets; shared member token) + Demo section. `docs/demo.md`: checklist, steps 0–7 with real labels (sum 4:45), timing sheet ×3, rate-limit budget, fallbacks, backup video plan. `/api/health` → `phase: 9`.
+- Tests: `tests/phase9.test.ts` (17) + `tests/phase9-adversarial.test.ts` (49, includes the CLI against a fake PostgREST).
+
 ## Fixed decisions (do not relitigate)
 - One Next.js project, API routes on the Node runtime (`export const runtime = "nodejs"`). No separate backend, no ORM, no Docker, no Python/ML service.
 - Crypto: `@noble/curves` Ed25519 + `@noble/post-quantum` ML-DSA-65 (FIPS 204). SHA-256 / HMAC from `@noble/hashes`.
@@ -167,7 +176,7 @@ alg: "Ed25519+ML-DSA-65"          // legacy: "Ed25519"
 1. Verifier `POST /api/sessions` → session `{required claims, nonce, verifierId}`; shows QR with only `https://<host>/v/{sessionId}`.
 2. Wallet scans, `GET /v/{sessionId}`, picks matching disclosures, builds presentation: body + both issuer sigs + chosen disclosures + holder proof signing `nonce + verifierId` with both holder keys.
 3. Wallet `POST /v/{sessionId}`. Same-phone flow: deep link with the same URL (low priority).
-- The slip never goes in the QR: ML-DSA-65 sig 3,309 B, pk 1,952 B; fixed overhead ≈ 8.7 KB; presentation ≈ 12–15 KB base64url vs ~2,953 B max QR. Animated multi-part QR = optional offline fallback only.
+- The slip never goes in the QR: ML-DSA-65 sig 3,309 B, pk 1,952 B; fixed overhead ≈ 8.7 KB; presentation ≈ 20 KB measured for the 2-slip demo (19,842 B) vs ~2,953 B max QR. Animated multi-part QR = optional offline fallback only.
 
 ## Verification order (`src/lib/presentation/verify.ts`)
 1. Both issuer seals (cached issuer keys). Reject if either fails → `failed_seal`.
@@ -229,11 +238,12 @@ src/lib/reissue/             message.ts (signed bytes), handler.ts (route logic)
                              (Supabase, server-only), policy.ts (cutoff), server.ts (globals, mock SMS; server-only)
 src/lib/fraud/               rules.ts, geo.ts, fingerprint.ts, log.ts (store iface, memory, recordEvent), log-store.ts (Supabase, server-only),
                              retention.ts, recorder.ts (verifier side), handlers.ts (routes), server.ts (globals, key; server-only)
+src/lib/demo/               reset.ts (demo reset logic + memory store), reset-store.ts (Supabase, script only)
 src/lib/db/supabase.ts       public-key client; supabase-admin.ts = service role, server-only
 src/lib/issuer/keys.ts       issuer secret keys, server-only; mock-workers.ts, mock-transactions.ts (server-only)
 src/components/              RequestQr, QrScanner, SlipCard, DisclosurePicker, VerifyResult, IncomeChart, AlertList
 supabase/migrations/         001 schema (slips, status_lists, reissue_nonces, verification_events, fraud_alerts); 002 revocation; 003 fraud
-scripts/                     generate-issuer-keys.ts, demo-stacking.ts, fraud-cleanup.ts, make-icons.mjs, check-tls.ts, check-caddy.ts
+scripts/                     generate-issuer-keys.ts, demo-stacking.ts, demo-reset.ts, fraud-cleanup.ts, make-icons.mjs, check-tls.ts, check-caddy.ts
 Caddyfile.local, Caddyfile   local HTTPS check (tls internal) / unused real-hostname version; both import deploy/qrypta.caddy
 deploy/                      qrypta.caddy (shared snippet, used); qrypta.service, caddy-override.conf, caddy.env.example (unused, kept for reference)
 tests/                       Vitest
@@ -286,6 +296,8 @@ tests/                       Vitest
 - `OPERATOR_TOKEN` unset = `/operator` and `GET /api/fraud/alerts` answer 503, in dev too. `demo:stacking` prints the alert only if `.env.local` has the server's `OPERATOR_TOKEN`; otherwise (401/503) it says "Alert raised; open /operator" (checked via the last lender's poll) and exits 0.
 - IPv6 clients share one rate-limit bucket per /64; a full limiter table sends newcomers to one shared overflow bucket (a flood of fresh addresses can 429 other newcomers, never earlier visitors).
 - Caddy: the global options block must be the first block, before `import deploy/qrypta.caddy` (`Caddyfile.local`). `import` paths resolve relative to the Caddyfile's folder (checked), so the systemd override can run from any cwd. Never add HSTS to the localhost site (it would pin http://localhost:3000 dev to https in that browser).
+- Demo step 6: revoke the Age over 18 row whose `#N` matches the phone card, not the newest row: an upgraded slip keeps the legacy `issued_at` (~300 days back), so `/issuer`'s newest-first list puts prep slips above it. Prep on `/issuer` issues only Identity + Bank account.
+- `npm run demo:reset --yes` without `--` is eaten by npm (dry run, fails safe): use `npm run demo:reset -- --yes`.
 - With a 6-digit PIN, a copied IndexedDB can be brute-forced offline despite PBKDF2 600k; the passkey path has no such weakness. Non-extractable keys are safe from scripts, not from forensic access to the browser profile.
 
 ## Phase workflow
@@ -303,6 +315,7 @@ Commits go directly to `main` on https://github.com/harsha160507/Qrypta, authore
 - `npm run check:tls -- <host> [--insecure]`: negotiated TLS group, PASS on X25519MLKEM768; `npm run check:caddy [-- <bin>]`: Caddy built with Go ≥ 1.24
 - `npm run keys:issuer`: generate issuer keys (phase 1)
 - `npm run demo:stacking [-- <base url>]`: loan-stacking demo against a running server (phase 6)
+- `npm run demo:reset [-- <base url>] [--yes]`: reset Supabase to the demo start state (dry run without `--yes`) + wallet reset link
 - `npm run fraud:cleanup`: delete fraud log rows older than 30 days
 - `node scripts/make-icons.mjs`: regenerate placeholder PWA icons
 
